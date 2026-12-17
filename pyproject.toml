@@ -12,7 +12,7 @@ target-version = "py39"
 
 [project]
 name = "hydrogen-ai"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lightweight async node/flow toolkit for LLM pipelines: providers, tools, loaders, RAG and knowledge graphs."
 authors = [
     {name = "phillychi3",email = "phillychi3@gmail.com"}
