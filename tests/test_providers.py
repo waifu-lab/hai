@@ -6,9 +6,11 @@ import pytest
 
 from hai.core import Flow
 from hai.providers import (
+    TEXT_PROVIDERS,
     Anthropic,
     AnthropicText,
     GoogleText,
+    OpenAICompatibleText,
     OpenAIEmbedding,
     OpenAIText,
     ToolLoopLimitError,
@@ -59,6 +61,54 @@ def test_base_url_override(mock_http):
     assert context["assistant_message"] == "from proxy"
     assert str(mock_http.requests[0].url) == "https://proxy.example/v1/chat/completions"
     assert AnthropicText(api_key="k", base_url="https://a.example").base_url == "https://a.example"
+
+
+def test_openai_compatible_without_key_ignores_env(monkeypatch, mock_http):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    mock_http.handler = lambda _req: chat_response()
+    url = "http://localhost:1234/v1/chat/completions"
+    llm = create_text_provider(
+        "openai_compatible",
+        model="local",
+        base_url=url,
+        max_tokens=100,
+        reasoning_effort="low",
+        extra_params={"seed": 42},
+    )
+    asyncio.run(llm.call_once([{"role": "user", "content": "hi"}]))
+    request = mock_http.requests[0]
+    assert str(request.url) == url
+    assert "authorization" not in request.headers
+    payload = mock_http.bodies()[0]
+    assert payload["max_completion_tokens"] == 100
+    assert payload["reasoning_effort"] == "low"
+    assert payload["seed"] == 42
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai_compatible"])
+def test_create_text_provider_base_url_and_key(provider, mock_http):
+    mock_http.handler = lambda _req: chat_response()
+    url = "https://proxy.example/v1/chat/completions"
+    llm = create_text_provider(provider, model="test", api_key="k", base_url=url)
+    asyncio.run(llm.exec({"messages": [{"role": "user", "content": "hi"}]}))
+    request = mock_http.requests[0]
+    assert str(request.url) == url
+    assert request.headers["authorization"] == "Bearer k"
+
+
+def test_openai_compatible_requires_base_url():
+    with pytest.raises(TypeError, match="base_url"):
+        create_text_provider("openai_compatible", model="local")
+
+
+def test_openai_compatible_empty_key():
+    llm = OpenAICompatibleText(base_url="http://localhost:1234/v1/chat/completions", api_key="")
+    assert "Authorization" not in llm._headers()
+
+
+def test_text_providers():
+    assert "openai_compatible" in TEXT_PROVIDERS
+    assert "gptsovits" not in TEXT_PROVIDERS
 
 
 def test_tool_loop_stops_at_max_rounds(mock_http):

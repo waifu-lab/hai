@@ -6,6 +6,7 @@ from hai.providers.gptsovits import GPTSoVITS, GPTSoVITSTTS
 from hai.providers.ollama import Ollama, OllamaText
 from hai.providers.openai import (
     OpenAI,
+    OpenAICompatibleText,
     OpenAIEmbedding,
     OpenAISTT,
     OpenAIText,
@@ -23,8 +24,6 @@ from hai.providers.providers import (
     resolve_api_key,
 )
 
-PROVIDERS = ["openai", "anthropic", "google", "ollama", "gptsovits"]
-
 PROVIDER_REGISTRY: Dict[str, Dict[str, Type[Any]]] = {
     "openai": {
         "info": OpenAI,
@@ -33,6 +32,7 @@ PROVIDER_REGISTRY: Dict[str, Dict[str, Type[Any]]] = {
         "stt": OpenAISTT,
         "tts": OpenAITTS,
     },
+    "openai_compatible": {"text": OpenAICompatibleText},
     "anthropic": {
         "info": Anthropic,
         "text": AnthropicText,
@@ -52,12 +52,16 @@ PROVIDER_REGISTRY: Dict[str, Dict[str, Type[Any]]] = {
     },
 }
 
+PROVIDERS = list(PROVIDER_REGISTRY)
+TEXT_PROVIDERS = [name for name, implementations in PROVIDER_REGISTRY.items() if "text" in implementations]
+
 
 def create_text_provider(
-    provider: Literal["openai", "anthropic", "google", "ollama"],
+    provider: Literal["openai", "openai_compatible", "anthropic", "google", "ollama"],
     model: str,
     api_key: Optional[str] = None,
     *,
+    base_url: Optional[str] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     stream: bool = False,
@@ -67,16 +71,19 @@ def create_text_provider(
 ) -> ProviderText:
     """Create a text provider with a unified interface.
 
+    `base_url` overrides the full chat completions URL. It is required for
+    `openai_compatible`, which only sends an API key when explicitly supplied.
+
     `temperature` and `max_tokens` fall back to each provider's own defaults when None.
 
     `reasoning_effort` is normalized across providers:
-    - OpenAI: forwarded as `reasoning_effort`
+    - OpenAI and OpenAI-compatible endpoints: forwarded as `reasoning_effort`
     - Anthropic: mapped to `thinking.budget_tokens` (low=1024, medium=4096, high=16000)
 
     Use `extra_params` to inject provider-specific raw payload fields.
     """
     if provider not in PROVIDER_REGISTRY:
-        raise ValueError(f"Unknown provider '{provider}'. Choose from {PROVIDERS}.")
+        raise ValueError(f"Unknown provider '{provider}'. Choose from {TEXT_PROVIDERS}.")
     cls = PROVIDER_REGISTRY[provider].get("text")
     if cls is None:
         raise ValueError(f"Provider '{provider}' has no text implementation.")
@@ -88,7 +95,9 @@ def create_text_provider(
         init_kwargs["max_tokens"] = max_tokens
     if api_key is not None:
         init_kwargs["api_key"] = api_key
-    if provider in ("openai", "anthropic"):
+    if base_url is not None:
+        init_kwargs["base_url"] = base_url
+    if provider in ("openai", "openai_compatible", "anthropic"):
         init_kwargs["reasoning_effort"] = reasoning_effort
         init_kwargs["extra_params"] = extra_params or {}
 
@@ -97,6 +106,7 @@ def create_text_provider(
 
 __all__ = [
     "PROVIDERS",
+    "TEXT_PROVIDERS",
     "PROVIDER_REGISTRY",
     "create_text_provider",
     "ProviderInfo",
@@ -110,6 +120,7 @@ __all__ = [
     "resolve_api_key",
     "OpenAI",
     "OpenAIText",
+    "OpenAICompatibleText",
     "OpenAIEmbedding",
     "OpenAISTT",
     "OpenAITTS",

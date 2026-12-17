@@ -3,7 +3,7 @@
 A lightweight async AI toolkit.
 
 - No dependency on any official vendor SDK
-- Text models: OpenAI, Anthropic, Google Gemini, Ollama, or any OpenAI-compatible service
+- Text models: OpenAI, Anthropic, Google Gemini, Ollama, and OpenAI-compatible services (`openai_compatible`)
 - Speech: OpenAI STT / TTS, GPT-SoVITS
 - Vector and graph databases as plugins: Qdrant, sqlite-vec, Neo4j
 

@@ -5,6 +5,7 @@ title: 總覽
 | Provider                                 | 文字 | Embedding | 語音轉文字 | 文字轉語音 |
 | ---------------------------------------- | ---- | --------- | ---------- | ---------- |
 | [OpenAI](/docs/providers/openai)         | ✓    | ✓         | ✓          | ✓          |
+| `openai_compatible`                      | ✓    |           |            |            |
 | [Anthropic](/docs/providers/anthropic)   | ✓    |           |            |            |
 | [Google](/docs/providers/google)         | ✓    | ✓         |            |            |
 | [Ollama](/docs/providers/ollama)         | ✓    |           |            |            |
@@ -17,15 +18,15 @@ import os
 from hai.providers import create_text_provider
 
 llm = create_text_provider(
-    "openai",                      # openai / anthropic / google / ollama
+    "openai",
     model="gpt-4o-mini",
     api_key=os.environ["OPENAI_API_KEY"],
 )
 ```
 
-換 provider 只要改第一個參數和 `model`。也可以直接用各家的類別，例如 `OpenAIText`、`AnthropicText`，參數見各 provider 頁。
+`hai.providers.TEXT_PROVIDERS` 列出支援文字模型的 provider 名稱，可用作第一個參數。也可以直接用各家的類別，例如 `OpenAIText`、`AnthropicText`。
 
-沒傳 `api_key` 時會讀環境變數，都沒有就直接拋出 `ValueError` 並說明要設哪個變數：
+以下三家沒傳 `api_key` 時會讀環境變數，都沒有就直接拋出 `ValueError` 並說明要設哪個變數。
 
 | Provider  | 環境變數                            |
 | --------- | ----------------------------------- |
@@ -33,10 +34,10 @@ llm = create_text_provider(
 | Anthropic | `ANTHROPIC_API_KEY`                 |
 | Google    | `GEMINI_API_KEY`，其次 `GOOGLE_API_KEY` |
 
-`OpenAIText`、`AnthropicText`、`GoogleText` 和各家 Embedding 都可以傳 `base_url`，接 proxy 或其他相容服務（要填完整網址，含 `/chat/completions`）：
+`create_text_provider` 和各家文字模型類別都可以用 `base_url` 指定完整的 Chat Completions 網址。各家 Embedding 類別也支援自訂端點。
 
 ```python
-llm = OpenAIText(model="gpt-4o-mini", base_url="https://my-proxy.example/v1/chat/completions")
+llm = create_text_provider("openai", model="gpt-4o-mini", base_url="https://my-proxy.example/v1/chat/completions")
 ```
 
 ## 問一個問題
@@ -127,21 +128,19 @@ result.usage          # {"input": ..., "output": ..., "total": ...}
 
 ## 接其他相容服務
 
-服務有 OpenAI 格式的 `/chat/completions`，就能用 `ProviderText`：
+使用 LM Studio、vLLM 等 OpenAI 相容服務時，選擇 `openai_compatible` 或直接建立 `OpenAICompatibleText`。`base_url` 必填，網址須包含 `/chat/completions`。
 
 ```python
-from hai.providers import ProviderText
-
-llm = ProviderText(
-    name="my-service",
-    api_key=os.environ["MY_API_KEY"],
-    base_url="https://api.example.com/v1/chat/completions",
+llm = create_text_provider(
+    "openai_compatible",
     model="my-model",
-    temperature=0.7,
+    base_url="http://localhost:1234/v1/chat/completions",
 )
 ```
 
-`base_url` 要填完整網址，包含 `/chat/completions`。Embedding 和語音轉文字對應 `ProviderEmbedding`、`ProviderSTT`。
+這個 provider 不讀取環境變數。只有明確傳入非空的 `api_key` 時，請求才會帶上 `Authorization: Bearer …`。
+
+Embedding 和語音轉文字對應 `ProviderEmbedding`、`ProviderSTT`。
 
 ## 列出可用模型
 
@@ -151,4 +150,4 @@ from hai.providers import OpenAI
 models = await OpenAI(api_key=os.environ["OPENAI_API_KEY"]).models()
 ```
 
-各家都有對應的類別：`OpenAI`、`Anthropic`、`Google`、`Ollama`。
+支援列出模型的類別有 `OpenAI`、`Anthropic`、`Google`、`Ollama`。

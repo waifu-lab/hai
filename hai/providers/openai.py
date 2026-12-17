@@ -39,6 +39,7 @@ class OpenAIText(ProviderText):
     """
 
     _max_tokens_field = "max_completion_tokens"
+    _requires_api_key = True
 
     def __init__(
         self,
@@ -61,9 +62,12 @@ class OpenAIText(ProviderText):
         elif temperature is not None and temperature != 1:
             raise ValueError(f"Reasoning models only support temperature=1, got {temperature}.")
 
+        if self._requires_api_key:
+            api_key = resolve_api_key(api_key, _API_KEY_ENV, "OpenAI")
+
         super().__init__(
             name=name,
-            api_key=resolve_api_key(api_key, _API_KEY_ENV, "OpenAI"),
+            api_key=api_key,
             model=model,
             base_url=base_url,
             temperature=temperature,
@@ -82,6 +86,21 @@ class OpenAIText(ProviderText):
             payload["reasoning_effort"] = self.reasoning_effort
         payload.update(self.extra_params)
         return payload
+
+
+class OpenAICompatibleText(OpenAIText):
+    """OpenAI-compatible chat completions at a full endpoint URL, using only an explicitly supplied key."""
+
+    _requires_api_key = False
+
+    def __init__(
+        self,
+        base_url: str,
+        name: str = "OpenAICompatible",
+        api_key: Optional[str] = None,
+        **kwargs: Any,
+    ):
+        super().__init__(name=name, api_key=api_key, base_url=base_url, **kwargs)
 
 
 class OpenAIEmbedding(ProviderEmbedding):

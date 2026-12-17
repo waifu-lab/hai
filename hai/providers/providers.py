@@ -181,7 +181,7 @@ class ProviderText(BaseNode):
     def __init__(
         self,
         name: str,
-        api_key: str,
+        api_key: Optional[str],
         base_url: str,
         model: str,
         temperature: Optional[float],
@@ -224,10 +224,10 @@ class ProviderText(BaseNode):
                 return await self._request(client, self._headers(), payload, context, tools)
 
     def _headers(self) -> Dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     def _build_payload(self, messages: List[Dict[str, Any]], tools: Optional[List[Tool]]) -> Dict[str, Any]:
         """Request body shared by :meth:`exec` and :meth:`call_once`, without ``stream``.
