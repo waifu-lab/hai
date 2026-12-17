@@ -41,16 +41,32 @@ await store.write([{
     "content": "Hydrogen AI uses a shared context.",
     "name": "intro.txt",
     "embedding": [0.1, 0.2, 0.3],
+    "scope": "personal",
     "category": "guide",
 }])
 
 results = await store.query([0.1, 0.2, 0.3], top_k=5)
 record = await store.get("intro-0")
-await store.delete("intro-0")
-await store.delete_collection()
 ```
 
 除了 `id`、`content`、`name`、`embedding`，其他欄位都會存成 metadata。
+
+## 依欄位查詢與刪除
+
+Qdrant 和 sqlite-vec 都支援 `where`。每個 payload 欄位都必須等於指定值（AND），再從符合條件的紀錄中選出最接近的 `top_k` 筆。省略 `where` 或傳入 `{}` 時會搜尋全部紀錄。
+
+```python
+where = {"scope": "personal", "category": "guide"}
+results = await store.query([0.1, 0.2, 0.3], top_k=5, where=where)
+await store.delete_where(where)
+```
+
+`delete_where(where)` 會刪除所有符合條件的紀錄與向量，不受查詢的 `top_k` 限制。**`delete_where({})` 會清空所有紀錄**，並保留集合。
+
+```python
+await store.delete("intro-0")     # 依 id 刪除單筆紀錄
+await store.delete_collection()   # 刪除整個集合
+```
 
 ## 避免重複資料
 

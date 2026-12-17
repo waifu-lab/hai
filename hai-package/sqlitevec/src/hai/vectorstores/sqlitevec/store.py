@@ -5,7 +5,7 @@ import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any, Callable, Dict, List, Literal, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypeVar
 
 import sqlite_vec
 
@@ -16,6 +16,16 @@ T = TypeVar("T")
 _METRICS = {"cosine": "cosine", "euclid": "l2", "euclidean": "l2", "l2": "l2", "l1": "l1"}
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _VECTOR_DIM = re.compile(r"float\[(\d+)\]")
+
+
+def _payload_where(where: Dict[str, Any]) -> Tuple[str, List[Any]]:
+    conditions = []
+    params = []
+    for key, value in where.items():
+        conditions.append("json_extract(payload, ?) = ?")
+        params.extend((f'$."{key}"', value))
+    clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+    return clause, params
 
 
 class SqliteVecStore(BaseVectorStore):
@@ -146,13 +156,25 @@ class SqliteVecStore(BaseVectorStore):
                 ids.append(point_id)
         return ids
 
-    def _query(self, embedding: List[float], top_k: int, score_threshold: Optional[float]) -> List[Dict[str, Any]]:
+    def _query(
+        self,
+        embedding: List[float],
+        top_k: int,
+        score_threshold: Optional[float],
+        where: Optional[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
         conn = self._ensure_tables(len(embedding))
+        rowid_filter = ""
+        params = []
+        if where:
+            clause, params = _payload_where(where)
+            rowid_filter = f" AND rowid IN (SELECT pk FROM {self._docs_table}{clause})"
         rows = conn.execute(
-            f"SELECT d.id, d.content, d.name, d.payload, v.distance "
-            f"FROM (SELECT rowid, distance FROM {self._vec_table} WHERE embedding MATCH ? AND k = ?) AS v "
+            "SELECT d.id, d.content, d.name, d.payload, v.distance "
+            f"FROM (SELECT rowid, distance FROM {self._vec_table} "
+            f"WHERE embedding MATCH ? AND k = ?{rowid_filter}) AS v "
             f"JOIN {self._docs_table} AS d ON d.pk = v.rowid ORDER BY v.distance",
-            (sqlite_vec.serialize_float32(embedding), top_k),
+            (sqlite_vec.serialize_float32(embedding), top_k, *params),
         ).fetchall()
 
         results = []
@@ -177,15 +199,15 @@ class SqliteVecStore(BaseVectorStore):
         row = conn.execute(f"SELECT id, payload FROM {self._docs_table} WHERE id = ?", (point_id,)).fetchone()
         return {"id": row[0], "payload": json.loads(row[1])} if row else None
 
-    def _delete(self, point_id: str) -> None:
+    def _delete(self, clause: str, params: List[Any]) -> None:
         conn = self._connect()
         if not self._has_tables(conn):
             return
         with conn:
-            row = conn.execute(f"SELECT pk FROM {self._docs_table} WHERE id = ?", (point_id,)).fetchone()
-            if row:
-                conn.execute(f"DELETE FROM {self._vec_table} WHERE rowid = ?", row)
-                conn.execute(f"DELETE FROM {self._docs_table} WHERE pk = ?", row)
+            conn.execute(
+                f"DELETE FROM {self._vec_table} WHERE rowid IN (SELECT pk FROM {self._docs_table}{clause})", params
+            )
+            conn.execute(f"DELETE FROM {self._docs_table}{clause}", params)
 
     def _delete_collection(self) -> None:
         conn = self._connect()
@@ -214,8 +236,10 @@ class SqliteVecStore(BaseVectorStore):
         query_embedding: List[float],
         top_k: int = 10,
         score_threshold: Optional[float] = None,
+        *,
+        where: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        return await self._run(self._query, query_embedding, top_k, score_threshold)
+        return await self._run(self._query, query_embedding, top_k, score_threshold, where)
 
     async def get(self, point_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a single record by ID. Returns None if not found."""
@@ -223,7 +247,10 @@ class SqliteVecStore(BaseVectorStore):
 
     async def delete(self, point_id: str) -> None:
         """Delete a single record by ID."""
-        await self._run(self._delete, point_id)
+        await self._run(self._delete, " WHERE id = ?", [point_id])
+
+    async def delete_where(self, where: Dict[str, Any]) -> None:
+        await self._run(self._delete, *_payload_where(where))
 
     async def delete_collection(self) -> None:
         await self._run(self._delete_collection)

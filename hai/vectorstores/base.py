@@ -13,8 +13,14 @@ class BaseVectorStore(ABC):
         query_embedding: List[float],
         top_k: int = 10,
         score_threshold: Optional[float] = None,
+        *,
+        where: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        """Return the *top_k* nearest records as dicts with ``id``, ``score``, ``content``, ``name``, ``payload``."""
+        """Return the *top_k* nearest records as dicts with ``id``, ``score``, ``content``, ``name``, ``payload``.
+
+        Apply ``where`` before selecting neighbours. Every specified payload field
+        must equal its value (AND). None or an empty dict searches all records.
+        """
 
     @abstractmethod
     async def get(self, point_id: str) -> Optional[Dict[str, Any]]:
@@ -23,6 +29,10 @@ class BaseVectorStore(ABC):
     @abstractmethod
     async def delete(self, point_id: str) -> None:
         """Delete one record."""
+
+    @abstractmethod
+    async def delete_where(self, where: Dict[str, Any]) -> None:
+        """Delete all records matching every payload field in ``where``. An empty dict matches all records."""
 
     @abstractmethod
     async def delete_collection(self) -> None:

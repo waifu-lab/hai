@@ -36,6 +36,19 @@ async def main():
 asyncio.run(main())
 ```
 
+## Filter vector records
+
+Both [vector stores](docs/content/docs/vectorstores.mdx) support `where`. Qdrant and sqlite-vec
+match every specified payload field before selecting the nearest `top_k` records.
+
+```python
+where = {"scope": "personal", "category": "guide"}
+results = await store.query(query_embedding, top_k=5, where=where)
+await store.delete_where(where)  # Deletes all matches, including those outside the top five.
+```
+
+An empty filter matches every record. `delete_where({})` clears the collection and keeps it available for writes.
+
 ## Documentation
 
 The full documentation lives in [`docs/`](docs/content/docs) (written in Traditional Chinese).

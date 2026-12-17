@@ -54,7 +54,7 @@ async def main():
             "embedding": [1.0, 0.0, 0.0],
             "category": "guide",
         }])
-        results = await store.query([1.0, 0.0, 0.0], top_k=1)
+        results = await store.query([1.0, 0.0, 0.0], top_k=1, where={"category": "guide"})
         print(results[0]["content"], results[0]["score"])
     finally:
         await store.close()
@@ -63,7 +63,7 @@ async def main():
 asyncio.run(main())
 ```
 
-`id` 可以用任意字串。
+`id` 可以用任意字串。Qdrant 會先比對 `where` 中的所有 payload 欄位，再選出最接近的 `top_k` 筆。
 
 ## 接進流程
 
@@ -96,6 +96,7 @@ retriever = VectorStoreRetriever(store=store, top_k=5, score_threshold=0.75)
 ```python
 await store.get("intro-0")
 await store.delete("intro-0")
+await store.delete_where({"category": "guide"})  # 刪除所有符合條件的紀錄
 await store.get_collection_info()
 await store.delete_collection()   # 刪掉整個 collection
 ```

@@ -3,7 +3,16 @@ import uuid
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, PointIdsList, PointStruct, VectorParams
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
+    PointIdsList,
+    PointStruct,
+    VectorParams,
+)
 
 from hai.vectorstores import BaseVectorStore
 
@@ -26,6 +35,10 @@ def _to_point_id(record_id: Union[str, int]) -> Union[str, int]:
         return str(uuid.UUID(str(record_id)))
     except ValueError:
         return str(uuid.uuid5(_ID_NAMESPACE, str(record_id)))
+
+
+def _payload_filter(where: Dict[str, Any]) -> Filter:
+    return Filter(must=[FieldCondition(key=key, match=MatchValue(value=value)) for key, value in where.items()])
 
 
 class QdrantStore(BaseVectorStore):
@@ -209,7 +222,7 @@ class QdrantStore(BaseVectorStore):
         embedding: List[float],
         limit: int = 10,
         score_threshold: Optional[float] = None,
-        filter_conditions: Optional[Dict] = None,
+        filter_conditions: Optional[Filter] = None,
     ) -> List[Dict[str, Any]]:
         client = await self._ensure_collection(len(embedding))
 
@@ -239,11 +252,14 @@ class QdrantStore(BaseVectorStore):
         query_embedding: List[float],
         top_k: int = 10,
         score_threshold: Optional[float] = None,
+        *,
+        where: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         return await self._query_by_embedding(
             embedding=query_embedding,
             limit=top_k,
             score_threshold=score_threshold,
+            filter_conditions=_payload_filter(where) if where else None,
         )
 
     async def get_collection_info(self) -> Dict[str, Any]:
@@ -270,15 +286,18 @@ class QdrantStore(BaseVectorStore):
         point = results[0]
         return {"id": point.payload.get("id", point.id), "payload": point.payload}
 
-    async def delete(self, point_id: str) -> None:
-        """Delete a single point by ID."""
+    async def _delete(self, selector: Union[PointIdsList, FilterSelector]) -> None:
         client = self._get_client()
         if not await client.collection_exists(self.collection_name):
             return
-        await client.delete(
-            collection_name=self.collection_name,
-            points_selector=PointIdsList(points=[_to_point_id(point_id)]),
-        )
+        await client.delete(collection_name=self.collection_name, points_selector=selector)
+
+    async def delete(self, point_id: str) -> None:
+        """Delete a single point by ID."""
+        await self._delete(PointIdsList(points=[_to_point_id(point_id)]))
+
+    async def delete_where(self, where: Dict[str, Any]) -> None:
+        await self._delete(FilterSelector(filter=_payload_filter(where)))
 
     async def delete_collection(self) -> None:
         await self._get_client().delete_collection(collection_name=self.collection_name)
