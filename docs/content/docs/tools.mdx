@@ -58,6 +58,7 @@ for _ in range(5):
         "role": "assistant",
         "content": result.content or None,
         "tool_calls": result.tool_calls,
+        "reasoning": result.reasoning,
     })
     messages.extend(await run_tool_calls(result.tool_calls, [search_docs]))
 else:

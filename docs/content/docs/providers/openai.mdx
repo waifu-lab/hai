@@ -4,6 +4,8 @@ title: OpenAI
 
 ## 文字
 
+`OpenAIText` 使用 [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses)。訊息、工具和回傳結果的格式與其他 provider 相同。請求一律帶 `store: false`，不讓 OpenAI 儲存回應。
+
 ```python
 import os
 from hai.core import Flow
@@ -20,34 +22,53 @@ print(result["assistant_message"])
 | 參數               | 預設          | 說明                          |
 | ------------------ | ------------- | ----------------------------- |
 | `model`            | `gpt-4o-mini` |                               |
-| `temperature`      | `0.7`         |                               |
-| `max_tokens`       | `1500`        | 輸出長度上限                  |
+| `temperature`      | `None`        | 不設就由 API 決定             |
+| `max_tokens`       | `None`        | 輸出長度上限，至少 16，不設就由 API 決定 |
 | `stream`           | `False`       |                               |
-| `reasoning_effort` | `None`        | `low`、`medium`、`high`       |
+| `reasoning_effort` | `None`        | 可用值依模型而定，見下方      |
+| `base_url`         | `https://api.openai.com/v1/responses` | 必須是 Responses 端點 |
 | `extra_params`     | `{}`          | 其他要送給 API 的欄位         |
 | `timeout`          | `60.0`        |                               |
 | `max_retries`      | `3`           |                               |
 
 ### Reasoning 模型
 
-o 系列、gpt-5 等 reasoning 模型設 `reasoning_effort`：
+用 `reasoning_effort` 設定推理強度。值會原樣送出，可能有 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，各模型支援的不同，見 [OpenAI 說明](https://developers.openai.com/api/docs/guides/reasoning)：
 
 ```python
 llm = OpenAIText(
     api_key=os.environ["OPENAI_API_KEY"],
-    model="o4-mini",
+    model="gpt-6.3-astra",
     reasoning_effort="medium",
 )
 ```
 
-這時不要設 `temperature`，reasoning 模型不接受。`max_tokens` 不設就不限制，要限制的話記得留空間給推理過程。
+這時不要設 `temperature`，推理模型多半不接受。`max_tokens` 包含推理過程，要設的話記得留空間。
+
+自己管理對話時，記得[帶回推理內容](/docs/providers#帶回推理內容)。較新的模型在先前的訊息被改動後，會丟掉之後的推理內容，所以只在後面附加訊息效果最好。
 
 ### 其他參數
 
 ```python
 llm = OpenAIText(
     api_key=os.environ["OPENAI_API_KEY"],
-    extra_params={"seed": 42, "top_p": 0.9},
+    extra_params={"top_p": 0.9, "parallel_tool_calls": False},
+)
+```
+
+這裡放的是 Responses API 的欄位。`seed`、`stop` 等只有 Chat Completions 才有的欄位不能用。
+
+### 其他 Chat Completions 服務
+
+`OpenAIText` 不支援 `/chat/completions` 網址。代理或相容服務用 `OpenAICompatibleText`：
+
+```python
+from hai.providers import OpenAICompatibleText
+
+llm = OpenAICompatibleText(
+    base_url="https://my-proxy.example/v1/chat/completions",
+    api_key="...",
+    model="my-model",
 )
 ```
 

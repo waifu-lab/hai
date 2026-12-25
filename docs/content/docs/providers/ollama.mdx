@@ -30,8 +30,8 @@ print(result["assistant_message"])
 | ------------- | -------------------------------------------- | --------------------------- |
 | `model`       | `gemma3`                                     | 要先 `ollama pull`          |
 | `base_url`    | `http://localhost:11434/v1/chat/completions` | Ollama 的網址               |
-| `temperature` | `0.7`                                        |                             |
-| `max_tokens`  | `1500`                                       |                             |
+| `temperature` | `None`                                       | 不設就由 Ollama 決定        |
+| `max_tokens`  | `None`                                       | 不設就由 Ollama 決定        |
 | `timeout`     | `60.0`                                       | 本機模型較慢，建議調高      |
 
 模型第一次載入比較久，`timeout` 建議設長一點。
