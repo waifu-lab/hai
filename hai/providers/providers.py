@@ -7,7 +7,7 @@ import os
 import time
 import warnings
 from abc import abstractmethod
-from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 import httpx
 from httpx import AsyncClient
@@ -105,21 +105,6 @@ class ToolLoopLimitError(RuntimeError):
     """The model kept requesting tool calls past ``max_tool_rounds``."""
 
 
-def _tool_calls_from_buffer(tool_calls_buffer: Dict[int, Dict[str, str]]) -> List[Dict[str, Any]]:
-    """Turn streamed tool-call fragments into OpenAI-format tool calls, in index order."""
-    return [
-        {
-            "id": tool_calls_buffer[i]["id"],
-            "type": "function",
-            "function": {
-                "name": tool_calls_buffer[i]["name"],
-                "arguments": tool_calls_buffer[i]["arguments"],
-            },
-        }
-        for i in sorted(tool_calls_buffer)
-    ]
-
-
 class TurnResult(BaseModel):
     """Single-turn LLM response. Tool calls are in OpenAI format (not executed)."""
 
@@ -215,13 +200,45 @@ class ProviderText(BaseNode):
         if not messages:
             raise ValueError("'messages' is required in context")
 
-        payload = {**self._build_payload(messages, tools), "stream": self.stream}
+        payload = self._build_payload(messages, tools)
+        messages = list(payload["messages"])
+        headers = self._headers()
+        on_chunk = context.get("on_chunk")
+        tool_rounds = 0
 
         async with AsyncClient(timeout=self.timeout) as client:
-            if self.stream:
-                return await self._stream_request(client, self._headers(), payload, context, tools)
-            else:
-                return await self._request(client, self._headers(), payload, context, tools)
+            while True:
+                message, finish_reason, _, data = await self._one_turn(
+                    client, headers, {**payload, "messages": messages}, on_chunk
+                )
+                # Non-stream asks again even when the model named no tool; stream takes that as the final answer
+                has_calls = message.get("tool_calls") or not payload["stream"]
+                if not (finish_reason == "tool_calls" and tools and has_calls):
+                    break
+                tool_rounds += 1
+                if tool_rounds > self.max_tool_rounds:
+                    raise ToolLoopLimitError(
+                        f"{self.name}: model still requested tools after {self.max_tool_rounds} rounds; "
+                        "raise max_tool_rounds or check the tools' results."
+                    )
+                messages.append(message)
+                messages.extend(await run_tool_calls(message.get("tool_calls", []), tools))
+
+        context["messages"] = messages
+        if payload["stream"]:
+            context["assistant_message"] = message["content"] or ""
+            return context["assistant_message"]
+
+        content = message.get("content", "")
+        context["openai_response"] = data
+        context["assistant_message"] = content
+        if self.response_format and self.response_format.get("type") == "json_object":
+            try:
+                context["parsed_response"] = json.loads(content)
+                return context["parsed_response"]
+            except json.JSONDecodeError:
+                context["parse_error"] = "Failed to parse JSON response"
+        return content
 
     def _headers(self) -> Dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -230,7 +247,7 @@ class ProviderText(BaseNode):
         return headers
 
     def _build_payload(self, messages: List[Dict[str, Any]], tools: Optional[List[Tool]]) -> Dict[str, Any]:
-        """Request body shared by :meth:`exec` and :meth:`call_once`, without ``stream``.
+        """Request body shared by :meth:`exec` and :meth:`call_once`.
 
         ``temperature`` is omitted when None so the provider default applies.
         """
@@ -245,96 +262,73 @@ class ProviderText(BaseNode):
             payload["tools"] = [t.to_dict() for t in tools]
             payload["tool_choice"] = "auto"
         payload.update(self._extra_payload())
+        payload["stream"] = self.stream
+        if self.stream:
+            payload["stream_options"] = {"include_usage": True}
         return payload
 
-    async def _post_with_retry(
+    async def _one_turn(
         self,
         client: AsyncClient,
         headers: Dict[str, str],
         payload: Dict[str, Any],
-    ) -> Any:
-        """POST with exponential backoff on network errors, 429 and 5xx responses."""
-        return await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
+        on_chunk: Optional[Any],
+    ) -> Tuple[Dict[str, Any], Optional[str], Optional[Dict[str, int]], Any]:
+        """Send one request and return (message, finish_reason, usage, raw response).
 
-    def _check_tool_round(self, rounds: int) -> None:
-        if rounds > self.max_tool_rounds:
-            raise ToolLoopLimitError(
-                f"{self.name}: model still requested tools after {self.max_tool_rounds} rounds; "
-                "raise max_tool_rounds or check the tools' results."
-            )
+        *message* is an OpenAI-format assistant message. Streaming has no raw response;
+        non-stream leaves usage None, for the caller to read from the raw response.
+        """
+        if payload["stream"]:
+            return (*await self._stream_with_retry(client, headers, payload, on_chunk), None)
+        data = await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
+        return (*self._parse_response(data), None, data)
 
-    async def _request(
+    def _parse_response(self, data: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Read (message, finish_reason) from a non-stream response."""
+        if not data.get("choices"):
+            raise ValueError(f"API returned no choices: {data}")
+        choice = data["choices"][0]
+        return choice["message"], choice.get("finish_reason")
+
+    def _parse_usage(self, data: Dict[str, Any]) -> Dict[str, int]:
+        """Read token usage from a response or a stream event; zeros if not provided by the API."""
+        raw = data.get("usage", {})
+        return {
+            "input": raw.get("prompt_tokens", 0),
+            "output": raw.get("completion_tokens", 0),
+            "total": raw.get("total_tokens", 0),
+        }
+
+    async def _stream_with_retry(
         self,
         client: AsyncClient,
         headers: Dict[str, str],
         payload: Dict[str, Any],
-        context: Dict[str, Any],
-        tools: Optional[List[Tool]] = None,
-    ) -> str:
-        messages: List[Dict[str, Any]] = list(payload["messages"])
-        tool_rounds = 0
-
-        while True:
-            current_payload = {**payload, "messages": messages}
-            data = await self._post_with_retry(client, headers, current_payload)
-
-            if not data.get("choices"):
-                raise ValueError(f"API returned no choices: {data}")
-
-            choice = data["choices"][0]
-            message = choice["message"]
-            finish_reason = choice.get("finish_reason")
-
-            if finish_reason == "tool_calls" and tools:
-                tool_rounds += 1
-                self._check_tool_round(tool_rounds)
-                messages.append(message)
-                messages.extend(await run_tool_calls(message.get("tool_calls", []), tools))
-            else:
-                content = message.get("content", "")
-                context["openai_response"] = data
-                context["assistant_message"] = content
-                context["messages"] = messages
-
-                if self.response_format and self.response_format.get("type") == "json_object":
-                    try:
-                        parsed_content = json.loads(content)
-                        context["parsed_response"] = parsed_content
-                        return parsed_content
-                    except json.JSONDecodeError:
-                        context["parse_error"] = "Failed to parse JSON response"
-
-                return content
-
-    async def _stream_one_turn(  # noqa: C901
-        self,
-        client: AsyncClient,
-        headers: Dict[str, str],
-        payload: Dict[str, Any],
-        on_chunk: Optional[Any] = None,
-    ):
-        """Stream one LLM turn with retry on network errors, 429 and 5xx.
+        on_chunk: Optional[Any],
+    ) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int]]:
+        """Stream one turn through :meth:`_parse_stream`, retrying network errors, 429 and 5xx.
 
         Retries only while nothing has been passed to ``on_chunk``; a failure after that
         raises :class:`StreamInterruptedError` instead.
-
-        Returns (full_content, tool_calls_buffer, finish_reason, usage).
-        usage dict has keys "input", "output", "total"; zeros if not provided by API.
         """
-        merged_payload = {**payload, "stream_options": {"include_usage": True}}
+        sent = ""
+
+        async def emit(chunk: str) -> None:
+            nonlocal sent
+            if on_chunk is None:
+                return
+            sent += chunk
+            if inspect.iscoroutinefunction(on_chunk):
+                await on_chunk(chunk)
+            else:
+                on_chunk(chunk)
 
         attempts = max(1, self.max_retries)
         for attempt in range(attempts):
-            full_content = ""
-            tool_calls_buffer: Dict[int, Dict[str, str]] = {}
-            finish_reason = None
-            usage: Dict[str, int] = {"input": 0, "output": 0, "total": 0}
-            done_received = False
             try:
-                async with client.stream("POST", self.base_url, headers=headers, json=merged_payload) as response:
-                    if response.status_code >= 500:
-                        response.raise_for_status()
-                    if response.status_code >= 400:
+                async with client.stream("POST", self.base_url, headers=headers, json=payload) as response:
+                    if 400 <= response.status_code < 500:
                         body = await response.aread()
                         # TODO: Replace with a custom error
                         logger.error(
@@ -343,107 +337,75 @@ class ProviderText(BaseNode):
                             self.base_url,
                             body.decode(errors="replace"),
                         )
+                    if response.status_code >= 400:
                         response.raise_for_status()
-
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-
-                        data_str = line[6:]
-                        if data_str == "[DONE]":
-                            done_received = True
-                            break
-
-                        try:
-                            data = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-
-                        if "usage" in data and not data.get("choices"):
-                            raw = data["usage"]
-                            usage = {
-                                "input": raw.get("prompt_tokens", 0),
-                                "output": raw.get("completion_tokens", 0),
-                                "total": raw.get("total_tokens", 0),
-                            }
-                            continue
-
-                        if not data.get("choices"):
-                            continue
-
-                        choice = data["choices"][0]
-                        delta = choice.get("delta", {})
-                        finish_reason = choice.get("finish_reason") or finish_reason
-
-                        if "content" in delta and delta["content"]:
-                            chunk = delta["content"]
-                            full_content += chunk
-                            if on_chunk is not None:
-                                if inspect.iscoroutinefunction(on_chunk):
-                                    await on_chunk(chunk)
-                                else:
-                                    on_chunk(chunk)
-
-                        for tc_delta in delta.get("tool_calls", []):
-                            idx = tc_delta.get("index", 0)
-                            if idx not in tool_calls_buffer:
-                                tool_calls_buffer[idx] = {"id": "", "name": "", "arguments": ""}
-                            if "id" in tc_delta:
-                                tool_calls_buffer[idx]["id"] += tc_delta["id"]
-                            func = tc_delta.get("function", {})
-                            if "name" in func:
-                                tool_calls_buffer[idx]["name"] += func["name"]
-                            if "arguments" in func:
-                                tool_calls_buffer[idx]["arguments"] += func["arguments"]
-
-                if not done_received and not tool_calls_buffer:
-                    warnings.warn("Stream ended before [DONE] was received; response may be incomplete.", stacklevel=2)
-
-                return full_content, tool_calls_buffer, finish_reason, usage
-
+                    return await self._parse_stream(response.aiter_lines(), emit)
             except _TRANSPORT_ERRORS as e:
-                if full_content and on_chunk is not None:
-                    raise StreamInterruptedError(full_content, e) from e
+                if sent:
+                    raise StreamInterruptedError(sent, e) from e
                 if not _is_retryable(e) or attempt == attempts - 1:
                     raise
                 await asyncio.sleep(_retry_delay(attempt, e))
 
         raise AssertionError("unreachable")
 
-    async def _stream_request(
+    async def _parse_stream(  # noqa: C901
         self,
-        client: AsyncClient,
-        headers: Dict[str, str],
-        payload: Dict[str, Any],
-        context: Dict[str, Any],
-        tools: Optional[List[Tool]] = None,
-    ) -> str:
-        messages: List[Dict[str, Any]] = list(payload["messages"])
-        on_chunk = context.get("on_chunk")
-        tool_rounds = 0
+        lines: AsyncIterator[str],
+        emit: Callable[[str], Awaitable[None]],
+    ) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int]]:
+        """Read (message, finish_reason, usage) from the SSE *lines*, passing each text chunk to *emit*."""
+        content = ""
+        tool_calls: Dict[int, Dict[str, Any]] = {}
+        finish_reason = None
+        usage = self._parse_usage({})
+        done_received = False
 
-        while True:
-            current_payload = {**payload, "messages": messages}
-            full_content, tool_calls_buffer, finish_reason, _ = await self._stream_one_turn(
-                client, headers, current_payload, on_chunk=on_chunk
-            )
+        async for line in lines:
+            if not line.startswith("data: "):
+                continue
 
-            if finish_reason == "tool_calls" and tools and tool_calls_buffer:
-                tool_rounds += 1
-                self._check_tool_round(tool_rounds)
-                tool_calls_list = _tool_calls_from_buffer(tool_calls_buffer)
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": full_content or None,
-                        "tool_calls": tool_calls_list,
-                    }
+            data_str = line[6:]
+            if data_str == "[DONE]":
+                done_received = True
+                break
+
+            try:
+                data = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+
+            if not data.get("choices"):
+                if "usage" in data:
+                    usage = self._parse_usage(data)
+                continue
+
+            choice = data["choices"][0]
+            delta = choice.get("delta", {})
+            finish_reason = choice.get("finish_reason") or finish_reason
+
+            if delta.get("content"):
+                content += delta["content"]
+                await emit(delta["content"])
+
+            for fragment in delta.get("tool_calls", []):
+                call = tool_calls.setdefault(
+                    fragment.get("index", 0),
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
                 )
-                messages.extend(await run_tool_calls(tool_calls_list, tools))
-            else:
-                context["assistant_message"] = full_content
-                context["messages"] = messages
-                return full_content
+                call["id"] += fragment.get("id", "")
+                for key in ("name", "arguments"):
+                    call["function"][key] += fragment.get("function", {}).get(key, "")
+
+        if not done_received and not tool_calls:
+            warnings.warn("Stream ended before [DONE] was received; response may be incomplete.", stacklevel=2)
+
+        message = {
+            "role": "assistant",
+            "content": content or None,
+            "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
+        }
+        return message, finish_reason, usage
 
     async def call_once(
         self,
@@ -465,35 +427,14 @@ class ProviderText(BaseNode):
         full_messages.extend(messages)
 
         payload = self._build_payload(full_messages, tools)
-        headers = self._headers()
-
         async with AsyncClient(timeout=self.timeout) as client:
-            if self.stream:
-                content, tool_calls_buffer, finish_reason, usage = await self._stream_one_turn(
-                    client, headers, {**payload, "stream": True}, on_chunk=on_chunk
-                )
-                tool_calls = _tool_calls_from_buffer(tool_calls_buffer)
-            else:
-                data = await self._post_with_retry(client, headers, {**payload, "stream": False})
-                if not data.get("choices"):
-                    raise ValueError(f"API returned no choices: {data}")
-                choice = data["choices"][0]
-                message = choice["message"]
-                finish_reason = choice.get("finish_reason", "") or ""
-                content = message.get("content", "") or ""
-                tool_calls = message.get("tool_calls", []) or []
-                raw_usage = data.get("usage", {})
-                usage = {
-                    "input": raw_usage.get("prompt_tokens", 0),
-                    "output": raw_usage.get("completion_tokens", 0),
-                    "total": raw_usage.get("total_tokens", 0),
-                }
+            message, finish_reason, usage, data = await self._one_turn(client, self._headers(), payload, on_chunk)
 
         return TurnResult(
-            content=content,
-            tool_calls=tool_calls,
+            content=message.get("content") or "",
+            tool_calls=message.get("tool_calls") or [],
             finish_reason=finish_reason or "",
-            usage=usage,
+            usage=usage or self._parse_usage(data),
         )
 
 
