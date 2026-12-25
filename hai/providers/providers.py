@@ -34,8 +34,22 @@ def _parse_retry_after(value: Optional[str]) -> Optional[float]:
     return max(0.0, retry_at.timestamp() - time.time())
 
 
+class ResponseError(RuntimeError):
+    """The API answered with HTTP 200 and then reported that generating the response failed."""
+
+    def __init__(self, code: Optional[str], message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
 # RemoteProtocolError: the server closed the connection mid-response (common while streaming)
-_TRANSPORT_ERRORS = (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.HTTPStatusError)
+_TRANSPORT_ERRORS = (
+    httpx.NetworkError,
+    httpx.TimeoutException,
+    httpx.RemoteProtocolError,
+    httpx.HTTPStatusError,
+    ResponseError,
+)
 
 
 class StreamInterruptedError(Exception):
@@ -56,6 +70,8 @@ def _is_retryable(exc: Exception) -> bool:
     """Network errors, timeouts, 429 and 5xx are retried; other HTTP errors are not."""
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 429 or exc.response.status_code >= 500
+    if isinstance(exc, ResponseError):
+        return exc.code in ("server_error", "rate_limit_exceeded")
     return isinstance(exc, (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError))
 
 

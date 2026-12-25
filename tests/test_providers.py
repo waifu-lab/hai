@@ -40,6 +40,10 @@ def chat_response(content="hi", tool_calls=None):
     )
 
 
+def chat(**options):
+    return OpenAICompatibleText(base_url="https://chat.example/v1/chat/completions", api_key="k", **options)
+
+
 def test_missing_api_key_names_the_env_var():
     with pytest.raises(ValueError, match="OPENAI_API_KEY"):
         OpenAIText()
@@ -58,11 +62,11 @@ def test_api_key_read_from_env(monkeypatch):
 
 def test_base_url_override(mock_http):
     mock_http.handler = lambda _req: chat_response("from proxy")
-    llm = OpenAIText(api_key="k", base_url="https://proxy.example/v1/chat/completions")
+    llm = AnthropicText(api_key="k", base_url="https://proxy.example/v1/chat/completions")
     context = asyncio.run(Flow(llm).run({"messages": [{"role": "user", "content": "hi"}]}))
     assert context["assistant_message"] == "from proxy"
     assert str(mock_http.requests[0].url) == "https://proxy.example/v1/chat/completions"
-    assert AnthropicText(api_key="k", base_url="https://a.example").base_url == "https://a.example"
+    assert OpenAIText(api_key="k", base_url="https://a.example").base_url == "https://a.example"
 
 
 def test_openai_compatible_without_key_ignores_env(monkeypatch, mock_http):
@@ -87,7 +91,7 @@ def test_openai_compatible_without_key_ignores_env(monkeypatch, mock_http):
     assert payload["seed"] == 42
 
 
-@pytest.mark.parametrize("provider", ["openai", "openai_compatible"])
+@pytest.mark.parametrize("provider", ["anthropic", "openai_compatible"])
 def test_create_text_provider_base_url_and_key(provider, mock_http):
     mock_http.handler = lambda _req: chat_response()
     url = "https://proxy.example/v1/chat/completions"
@@ -121,7 +125,7 @@ def test_tool_loop_stops_at_max_rounds(mock_http):
 
     call = [{"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]
     mock_http.handler = lambda _req: chat_response("", tool_calls=call)
-    llm = OpenAIText(api_key="k", max_tool_rounds=2)
+    llm = chat(max_tool_rounds=2)
     with pytest.raises(ToolLoopLimitError):
         asyncio.run(llm.exec({"messages": [{"role": "user", "content": "hi"}], "tools": [ping]}))
     # Two allowed rounds, the third request triggers the limit
@@ -137,7 +141,7 @@ def test_streaming_node_passes_chunks_to_on_chunk(mock_http):
     mock_http.handler = lambda _req: httpx.Response(200, text=body)
 
     chunks = []
-    llm = OpenAIText(api_key="k", stream=True)
+    llm = chat(stream=True)
     context = asyncio.run(llm_run(llm, chunks.append))
     assert chunks == ["Hel", "lo"]
     assert context["assistant_message"] == "Hello"
@@ -242,7 +246,7 @@ def test_exec_tool_loop_sends_model_message_back_unchanged(mock_http):
     # A plain-string "reasoning" is a field of the API itself (Ollama, OpenRouter), not ours
     message = {"role": "assistant", "content": "", "tool_calls": [CALL], "refusal": None, "reasoning": "hmm"}
     reply_with(mock_http, raw_response(message, "tool_calls"), chat_response("done"))
-    result, context = run_exec(OpenAIText(api_key="k"), tools=[echo])
+    result, context = run_exec(chat(), tools=[echo])
     assert result == context["assistant_message"] == "done"
     # The final answer is not appended, and the caller's list is not modified
     assert context["messages"] == [*HI, message, {"role": "tool", "tool_call_id": "c1", "content": "yo"}]
@@ -256,7 +260,7 @@ def test_exec_tool_loop_sends_model_message_back_unchanged(mock_http):
 
 def test_exec_stream_tool_loop(mock_http):
     reply_with(mock_http, sse(CALL_EVENTS), sse(text_events("do", "ne")))
-    result, context = run_exec(OpenAIText(api_key="k", stream=True), tools=[echo])
+    result, context = run_exec(chat(stream=True), tools=[echo])
     assert result == context["assistant_message"] == "done"
     assert context["messages"] == [
         *HI,
@@ -273,7 +277,7 @@ def test_exec_stream_tool_loop(mock_http):
 def test_stream_tool_loop_stops_at_max_rounds(mock_http):
     mock_http.handler = lambda _req: sse(CALL_EVENTS)
     with pytest.raises(ToolLoopLimitError):
-        run_exec(OpenAIText(api_key="k", stream=True, max_tool_rounds=2), tools=[echo])
+        run_exec(chat(stream=True, max_tool_rounds=2), tools=[echo])
     assert len(mock_http.requests) == 3
 
 
@@ -281,26 +285,26 @@ def test_tool_calls_finish_without_any_call(mock_http):
     """Non-stream asks the model again; stream takes it as the final answer."""
     empty = {"role": "assistant", "content": "x"}
     reply_with(mock_http, raw_response(empty, "tool_calls"), chat_response("done"))
-    result, context = run_exec(OpenAIText(api_key="k"), tools=[echo])
+    result, context = run_exec(chat(), tools=[echo])
     assert result == "done"
     assert context["messages"] == [*HI, empty]
 
     reply_with(mock_http, sse([{"choices": [{"delta": {"content": "x"}, "finish_reason": "tool_calls"}]}]))
-    result, context = run_exec(OpenAIText(api_key="k", stream=True), tools=[echo])
+    result, context = run_exec(chat(stream=True), tools=[echo])
     assert result == "x"
     assert context["messages"] == HI
 
 
 def test_exec_tool_calls_without_tools_are_not_run(mock_http):
     reply_with(mock_http, raw_response({"content": None, "tool_calls": [CALL]}, "tool_calls"), sse(CALL_EVENTS))
-    assert run_exec(OpenAIText(api_key="k"))[0] is None
-    assert run_exec(OpenAIText(api_key="k", stream=True))[0] == ""
+    assert run_exec(chat())[0] is None
+    assert run_exec(chat(stream=True))[0] == ""
 
 
 def test_exec_null_content(mock_http):
     """Non-stream passes null through (and cannot parse it as JSON); call_once turns it into an empty string."""
     mock_http.handler = lambda _req: raw_response({"content": None})
-    llm = OpenAIText(api_key="k")
+    llm = chat()
     result, context = run_exec(llm)
     assert result is None
     assert context["assistant_message"] is None
@@ -317,7 +321,7 @@ def test_null_usage_counts_as_not_provided(mock_http, stream):
             return sse([{"choices": [], "usage": usage}, *text_events("ok")])
         return raw_response({"content": "ok"}, usage=usage)
 
-    llm = OpenAIText(api_key="k", stream=stream)
+    llm = chat(stream=stream)
     mock_http.handler = lambda _req: reply(None)
     assert run_exec(llm)[0] == "ok"
     assert asyncio.run(llm.call_once(HI)).usage == NO_USAGE
@@ -335,13 +339,13 @@ def test_stream_usage_on_events_with_choices(mock_http):
         {"choices": [], "usage": None},
     ]
     mock_http.handler = lambda _req: sse(events)
-    turn = asyncio.run(OpenAIText(api_key="k", stream=True).call_once(HI))
+    turn = asyncio.run(chat(stream=True).call_once(HI))
     assert turn.usage == PARSED_USAGE
     assert (turn.content, turn.finish_reason) == ("ok", "stop")
 
 
 def test_exec_json_response_format(mock_http):
-    llm = OpenAIText(api_key="k")
+    llm = chat()
     llm.response_format = {"type": "json_object"}
     reply_with(mock_http, chat_response('{"a": 1}'), chat_response("nope"))
 
@@ -358,7 +362,7 @@ def test_exec_json_response_format(mock_http):
 
 
 def test_stream_does_not_parse_json_response_format(mock_http):
-    llm = OpenAIText(api_key="k", stream=True)
+    llm = chat(stream=True)
     llm.response_format = {"type": "json_object"}
     reply_with(mock_http, sse(text_events('{"a": 1}')))
     result, context = run_exec(llm)
@@ -374,7 +378,7 @@ def test_call_once_returns_tool_calls_and_usage(mock_http, stream):
         else raw_response({"content": None, "tool_calls": [CALL]}, "tool_calls", usage=USAGE)
     )
     reply_with(mock_http, response)
-    turn = asyncio.run(OpenAIText(api_key="k", stream=stream).call_once(HI, tools=[echo], system_prompt="sys"))
+    turn = asyncio.run(chat(stream=stream).call_once(HI, tools=[echo], system_prompt="sys"))
     assert turn.model_dump() == {
         "content": "",
         "tool_calls": [CALL],
@@ -389,7 +393,7 @@ def test_call_once_returns_tool_calls_and_usage(mock_http, stream):
 def test_call_once_defaults(mock_http, stream):
     message = {"choices": [{"delta": {"content": "x"}}]} if stream else {"content": "x"}
     reply_with(mock_http, sse([message]) if stream else raw_response(message, None))
-    turn = asyncio.run(OpenAIText(api_key="k", stream=stream).call_once(HI))
+    turn = asyncio.run(chat(stream=stream).call_once(HI))
     assert turn.model_dump() == {
         "content": "x",
         "tool_calls": [],
@@ -401,7 +405,7 @@ def test_call_once_defaults(mock_http, stream):
 
 def test_no_choices_raises(mock_http):
     mock_http.handler = lambda _req: httpx.Response(200, json={"error": "x"})
-    llm = OpenAIText(api_key="k")
+    llm = chat()
     with pytest.raises(ValueError, match="no choices"):
         run_exec(llm)
     with pytest.raises(ValueError, match="no choices"):
@@ -415,7 +419,7 @@ def test_async_on_chunk(mock_http):
         chunks.append(chunk)
 
     mock_http.handler = lambda _req: sse(text_events("a", "b"))
-    llm = OpenAIText(api_key="k", stream=True)
+    llm = chat(stream=True)
     run_exec(llm, on_chunk=on_chunk)
     asyncio.run(llm.call_once(HI, on_chunk=on_chunk))
     assert chunks == ["a", "b", "a", "b"]
@@ -430,7 +434,7 @@ def test_parallel_tool_calls_are_ordered_by_index(mock_http):
         delta(0, id="a", function={"name": "one", "arguments": "{}"}),
     ]
     reply_with(mock_http, sse(events))
-    turn = asyncio.run(OpenAIText(api_key="k", stream=True).call_once(HI))
+    turn = asyncio.run(chat(stream=True).call_once(HI))
     assert [c["id"] for c in turn.tool_calls] == ["a", "b"]
 
 
@@ -438,7 +442,7 @@ def test_stream_retries_before_any_text(mock_http):
     dropped = httpx.ReadError("dropped")
     chunks = []
     reply_with(mock_http, httpx.Response(503), httpx.Response(429), sse(text_events("ok")))
-    llm = OpenAIText(api_key="k", stream=True)
+    llm = chat(stream=True)
     assert asyncio.run(llm.call_once(HI, on_chunk=chunks.append)).content == "ok"
 
     # Tool-call fragments are not text: the turn is retried and the fragments discarded
@@ -455,7 +459,7 @@ def test_stream_interrupted_after_text_is_not_retried(mock_http):
     mock_http.handler = lambda _req: sse(text_events("par", "tial"), error=httpx.ReadError("dropped"))
     chunks = []
     with pytest.raises(StreamInterruptedError) as exc:
-        run_exec(OpenAIText(api_key="k", stream=True), on_chunk=chunks.append)
+        run_exec(chat(stream=True), on_chunk=chunks.append)
     assert exc.value.partial_content == "partial"
     assert isinstance(exc.value.cause, httpx.ReadError)
     assert chunks == ["par", "tial"]
@@ -467,14 +471,14 @@ def test_stream_interrupted_after_text_is_not_retried(mock_http):
 def test_http_errors(mock_http, caplog, stream, status, requests):
     mock_http.handler = lambda _req: httpx.Response(status, text="bad things")
     with pytest.raises(httpx.HTTPStatusError):
-        run_exec(OpenAIText(api_key="k", stream=stream))
+        run_exec(chat(stream=stream))
     assert len(mock_http.requests) == requests
     # Only streaming logs the body of a 4xx
     assert ("bad things" in caplog.text) == (stream and status < 500)
 
 
 def test_stream_without_done_warns(mock_http):
-    llm = OpenAIText(api_key="k", stream=True)
+    llm = chat(stream=True)
     mock_http.handler = lambda _req: sse(text_events("x"), done=False)
     with pytest.warns(UserWarning, match=r"\[DONE\]"):
         assert run_exec(llm)[0] == "x"
@@ -483,7 +487,7 @@ def test_stream_without_done_warns(mock_http):
 def test_stream_skips_malformed_lines(mock_http):
     body = f": ping\n\ndata: {{oops\n\ndata: {json.dumps(text_events('x')[0])}\n\ndata: [DONE]\n\n"
     mock_http.handler = lambda _req: httpx.Response(200, text=body)
-    assert run_exec(OpenAIText(api_key="k", stream=True))[0] == "x"
+    assert run_exec(chat(stream=True))[0] == "x"
 
 
 THINKING = {"reasoning_effort": "low"}
@@ -492,8 +496,8 @@ THINKING = {"reasoning_effort": "low"}
 @pytest.mark.parametrize(
     ("cls", "limit_field", "options"),
     [
-        (OpenAIText, "max_completion_tokens", {}),
-        (OpenAIText, "max_completion_tokens", THINKING),
+        (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example"}),
+        (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example", **THINKING}),
         (AnthropicText, "max_tokens", {}),
         (AnthropicText, "max_tokens", THINKING),
         (GoogleText, "max_tokens", {}),

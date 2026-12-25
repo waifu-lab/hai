@@ -1,8 +1,9 @@
-from typing import Any, AsyncIterator, Dict, Literal, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 from httpx import AsyncClient
 
 from .providers import ProviderEmbedding, ProviderInfo, ProviderSTT, ProviderText, ProviderTTS, resolve_api_key
+from .responses import ResponsesText
 
 _API_KEY_ENV = ("OPENAI_API_KEY",)
 
@@ -21,21 +22,21 @@ class OpenAI(ProviderInfo):
         )
 
 
-class OpenAIText(ProviderText):
-    """OpenAI Chat Completions.
+def _check_temperature(temperature: Optional[float], reasoning_effort: Optional[str]) -> None:
+    if reasoning_effort not in (None, "none") and temperature not in (None, 1):
+        raise ValueError(f"Reasoning models only support temperature=1, got {temperature}.")
 
-    The output limit is sent as ``max_completion_tokens``, which every chat model
-    accepts; reasoning models (o-series, gpt-5) reject the legacy ``max_tokens``.
 
-    ``temperature`` and ``max_tokens`` are sent only when given.
+class OpenAIText(ResponsesText):
+    """OpenAI models through the Responses API.
 
-    Set ``reasoning_effort`` when using a reasoning model. Those models only accept
-    the default temperature, so passing anything other than 1 then raises. Reasoning
-    tokens count against ``max_tokens``.
+    For another service that offers ``/chat/completions``, use :class:`OpenAICompatibleText`.
+
+    ``temperature`` and ``max_tokens`` are sent only when given. ``reasoning_effort`` is
+    passed on as is; which values are accepted, and whether ``temperature`` is, depends on
+    the model. Reasoning tokens count against ``max_tokens``. ``extra_params`` are
+    Responses API fields.
     """
-
-    _max_tokens_field = "max_completion_tokens"
-    _requires_api_key = True
 
     def __init__(
         self,
@@ -48,19 +49,14 @@ class OpenAIText(ProviderText):
         max_retries: int = 3,
         timeout: float = 60.0,
         max_tool_rounds: int = 10,
-        base_url: str = "https://api.openai.com/v1/chat/completions",
-        reasoning_effort: Optional[Literal["low", "medium", "high"]] = None,
+        base_url: str = "https://api.openai.com/v1/responses",
+        reasoning_effort: Optional[str] = None,
         extra_params: Optional[Dict[str, Any]] = None,
     ):
-        if reasoning_effort is not None and temperature not in (None, 1):
-            raise ValueError(f"Reasoning models only support temperature=1, got {temperature}.")
-
-        if self._requires_api_key:
-            api_key = resolve_api_key(api_key, _API_KEY_ENV, "OpenAI")
-
+        _check_temperature(temperature, reasoning_effort)
         super().__init__(
             name=name,
-            api_key=api_key,
+            api_key=resolve_api_key(api_key, _API_KEY_ENV, "OpenAI"),
             model=model,
             base_url=base_url,
             temperature=temperature,
@@ -74,26 +70,38 @@ class OpenAIText(ProviderText):
         self.extra_params = extra_params or {}
 
     def _extra_payload(self) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {}
-        if self.reasoning_effort is not None:
-            payload["reasoning_effort"] = self.reasoning_effort
-        payload.update(self.extra_params)
-        return payload
+        reasoning = {"reasoning": {"effort": self.reasoning_effort}} if self.reasoning_effort is not None else {}
+        return {**reasoning, **self.extra_params}
 
 
-class OpenAICompatibleText(OpenAIText):
-    """OpenAI-compatible chat completions at a full endpoint URL, using only an explicitly supplied key."""
+class OpenAICompatibleText(ProviderText):
+    """OpenAI-compatible chat completions at a full endpoint URL, using only an explicitly supplied key.
 
-    _requires_api_key = False
+    The output limit is sent as ``max_completion_tokens``. Takes the remaining options of
+    :class:`ProviderText` as keywords.
+    """
+
+    _max_tokens_field = "max_completion_tokens"
 
     def __init__(
         self,
         base_url: str,
         name: str = "OpenAICompatible",
         api_key: Optional[str] = None,
+        model: str = "gpt-4o-mini",
+        temperature: Optional[float] = None,
+        reasoning_effort: Optional[str] = None,
+        extra_params: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ):
-        super().__init__(name=name, api_key=api_key, base_url=base_url, **kwargs)
+        _check_temperature(temperature, reasoning_effort)
+        super().__init__(name=name, api_key=api_key, base_url=base_url, model=model, temperature=temperature, **kwargs)
+        self.reasoning_effort = reasoning_effort
+        self.extra_params = extra_params or {}
+
+    def _extra_payload(self) -> Dict[str, Any]:
+        effort = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort is not None else {}
+        return {**effort, **self.extra_params}
 
 
 class OpenAIEmbedding(ProviderEmbedding):

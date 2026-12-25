@@ -18,6 +18,7 @@ from hai.providers.providers import (
     ProviderSTT,
     ProviderText,
     ProviderTTS,
+    ResponseError,
     StreamInterruptedError,
     ToolLoopLimitError,
     TurnResult,
@@ -65,19 +66,21 @@ def create_text_provider(
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     stream: bool = False,
-    reasoning_effort: Optional[Literal["low", "medium", "high"]] = None,
+    reasoning_effort: Optional[str] = None,
     extra_params: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> ProviderText:
     """Create a text provider with a unified interface.
 
-    `base_url` overrides the full chat completions URL. It is required for
-    `openai_compatible`, which only sends an API key when explicitly supplied.
+    `openai` uses the Responses API. Any other service with a chat completions endpoint
+    is `openai_compatible`, which only sends an API key when explicitly supplied.
 
-    `temperature` and `max_tokens` fall back to each provider's own defaults when None.
+    `base_url` overrides the full endpoint URL and is required for `openai_compatible`.
 
-    `reasoning_effort` is normalized across providers:
-    - OpenAI and OpenAI-compatible endpoints: forwarded as `reasoning_effort`
+    `temperature` and `max_tokens` are left to the API when None.
+
+    `reasoning_effort`:
+    - OpenAI and OpenAI-compatible endpoints: passed on as is, see the model's documentation for its values
     - Anthropic: mapped to `thinking.budget_tokens` (low=1024, medium=4096, high=16000)
 
     Use `extra_params` to inject provider-specific raw payload fields.
@@ -116,6 +119,7 @@ __all__ = [
     "ProviderEmbedding",
     "TurnResult",
     "StreamInterruptedError",
+    "ResponseError",
     "ToolLoopLimitError",
     "resolve_api_key",
     "OpenAI",
