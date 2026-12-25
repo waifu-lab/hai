@@ -1,6 +1,6 @@
 [project]
 name = "hydrogen-ai-qdrant"
-version = "0.1.2"
+version = "0.1.3"
 description = "Qdrant vector store for hydrogen-ai"
 authors = [
     {name = "phillychi3",email = "phillychi3@gmail.com"}
@@ -9,7 +9,7 @@ license = {text = "MIT License"}
 readme = "readme.md"
 requires-python = ">=3.9"
 dependencies = [
-    "hydrogen-ai (>=0.3.1,<0.4.0)",
+    "hydrogen-ai (>=0.3.1,<0.5.0)",
     "qdrant-client (>=1.15.1,<2.0.0)"
 ]
 
