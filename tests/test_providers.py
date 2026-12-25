@@ -511,6 +511,19 @@ def test_temperature_and_max_tokens_are_sent_only_when_given(mock_http, cls, lim
     assert explicit[limit_field] == 2000
 
 
+@pytest.mark.parametrize("provider", ["openai", "openai_compatible", "anthropic", "google", "ollama"])
+def test_timeout(mock_http, provider):
+    """Reasoning can stay silent for minutes, while an unreachable host is noticed quickly."""
+    mock_http.handler = lambda _req: httpx.Response(400)
+    for options in ({}, {"timeout": 42}):
+        llm = create_text_provider(provider, "m", "k", base_url="https://chat.example", **options)
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(llm.call_once(HI))
+    default, custom = (request.extensions["timeout"] for request in mock_http.requests)
+    assert (default["read"], default["connect"]) == (600, 10)
+    assert set(custom.values()) == {42}
+
+
 @pytest.mark.parametrize("provider", ["openai", "openai_compatible", "anthropic", "google"])
 def test_temperature_with_reasoning_is_left_to_the_api(mock_http, provider):
     mock_http.handler = lambda _req: httpx.Response(400)

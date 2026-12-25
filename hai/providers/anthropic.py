@@ -1,12 +1,12 @@
 import json
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 from httpx import AsyncClient
 
 from hai.tool import Tool
 
-from .providers import ProviderInfo, ProviderText, ResponseError, resolve_api_key
+from .providers import TEXT_TIMEOUT, ProviderInfo, ProviderText, ResponseError, resolve_api_key
 
 _API_KEY_ENV = ("ANTHROPIC_API_KEY",)
 # Later versions reject temperature on every model, this one leaves it to the model
@@ -155,7 +155,7 @@ class AnthropicText(ProviderText):
         max_tokens: Optional[int] = None,
         stream: bool = False,
         max_retries: int = 3,
-        timeout: float = 60.0,
+        timeout: Union[float, httpx.Timeout] = TEXT_TIMEOUT,
         max_tool_rounds: int = 10,
         base_url: str = "https://api.anthropic.com/v1/messages",
         reasoning_effort: Optional[str] = None,

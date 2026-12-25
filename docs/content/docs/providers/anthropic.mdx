@@ -34,7 +34,7 @@ print(result["assistant_message"])
 | `reasoning_effort` | `None`              | 不設就由 API 決定，見下方   |
 | `base_url`         | `https://api.anthropic.com/v1/messages` | 必須是 Messages 端點 |
 | `extra_params`     | `{}`                | 其他要送給 API 的欄位       |
-| `timeout`          | `60.0`              |                             |
+| `timeout`          | 600 秒              | 連線逾時 10 秒              |
 | `max_retries`      | `3`                 |                             |
 
 ## 思考

@@ -1,8 +1,17 @@
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Optional, Tuple, Union
 
+import httpx
 from httpx import AsyncClient
 
-from .providers import ProviderEmbedding, ProviderInfo, ProviderSTT, ProviderText, ProviderTTS, resolve_api_key
+from .providers import (
+    TEXT_TIMEOUT,
+    ProviderEmbedding,
+    ProviderInfo,
+    ProviderSTT,
+    ProviderText,
+    ProviderTTS,
+    resolve_api_key,
+)
 from .responses import ResponsesText
 
 _API_KEY_ENV = ("OPENAI_API_KEY",)
@@ -42,7 +51,7 @@ class OpenAIText(ResponsesText):
         max_tokens: Optional[int] = None,
         stream: bool = False,
         max_retries: int = 3,
-        timeout: float = 60.0,
+        timeout: Union[float, httpx.Timeout] = TEXT_TIMEOUT,
         max_tool_rounds: int = 10,
         base_url: str = "https://api.openai.com/v1/responses",
         reasoning_effort: Optional[str] = None,

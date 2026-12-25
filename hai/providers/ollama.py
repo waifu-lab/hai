@@ -1,6 +1,8 @@
-from typing import Optional
+from typing import Optional, Union
 
-from .providers import ProviderInfo, ProviderText
+import httpx
+
+from .providers import TEXT_TIMEOUT, ProviderInfo, ProviderText
 
 
 class Ollama(ProviderInfo):
@@ -28,7 +30,7 @@ class OllamaText(ProviderText):
         max_tokens: Optional[int] = None,
         stream: bool = False,
         max_retries: int = 3,
-        timeout: float = 60.0,
+        timeout: Union[float, httpx.Timeout] = TEXT_TIMEOUT,
         max_tool_rounds: int = 10,
     ):
         """

@@ -18,7 +18,7 @@ ollama pull gemma3
 from hai.core import Flow
 from hai.providers import OllamaText
 
-llm = OllamaText(model="gemma3", timeout=180)
+llm = OllamaText(model="gemma3")
 
 result = await Flow(llm).run({
     "messages": [{"role": "user", "content": "介紹一下你自己。"}]
@@ -32,9 +32,7 @@ print(result["assistant_message"])
 | `base_url`    | `http://localhost:11434/v1/chat/completions` | Ollama 的網址               |
 | `temperature` | `None`                                       | 不設就由 Ollama 決定        |
 | `max_tokens`  | `None`                                       | 不設就由 Ollama 決定        |
-| `timeout`     | `60.0`                                       | 本機模型較慢，建議調高      |
-
-模型第一次載入比較久，`timeout` 建議設長一點。
+| `timeout`     | 600 秒                                       | 連線逾時 10 秒              |
 
 要用工具呼叫，模型本身要支援，例如 `qwen3`、`llama3.1`。
 

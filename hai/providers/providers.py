@@ -63,6 +63,10 @@ _RETRYABLE_CODES = (
 )
 
 
+# A reasoning model may send nothing for minutes, and a retry would be billed again
+TEXT_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
+
+
 class StreamInterruptedError(Exception):
     """A streaming turn failed after some content had already been passed to ``on_chunk``.
 
@@ -207,7 +211,7 @@ class ProviderText(BaseNode):
         stream: bool = False,
         response_format: Optional[Dict[str, Any]] = None,
         max_retries: int = 3,
-        timeout: float = 60.0,
+        timeout: Union[float, httpx.Timeout] = TEXT_TIMEOUT,
         max_tool_rounds: int = 10,
     ):
         super().__init__(name)

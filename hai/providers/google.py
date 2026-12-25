@@ -1,10 +1,11 @@
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
+import httpx
 from httpx import AsyncClient
 
 from hai.tool import Tool
 
-from .providers import ProviderEmbedding, ProviderInfo, ProviderText, resolve_api_key
+from .providers import TEXT_TIMEOUT, ProviderEmbedding, ProviderInfo, ProviderText, resolve_api_key
 
 _API_KEY_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 
@@ -85,7 +86,7 @@ class GoogleText(ProviderText):
         max_tokens: Optional[int] = None,
         stream: bool = False,
         max_retries: int = 3,
-        timeout: float = 60.0,
+        timeout: Union[float, httpx.Timeout] = TEXT_TIMEOUT,
         max_tool_rounds: int = 10,
         base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         reasoning_effort: Optional[str] = None,

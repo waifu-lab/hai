@@ -36,7 +36,7 @@ embedder = ProviderEmbedding(
     base_url="http://localhost:11434/v1/embeddings",
     model="nomic-embed-text",
 )
-llm = OllamaText(model="gemma3", timeout=300)
+llm = OllamaText(model="gemma3")
 
 
 class AssignIds(BaseNode):
