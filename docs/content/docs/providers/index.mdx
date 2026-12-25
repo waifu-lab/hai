@@ -34,15 +34,15 @@ llm = create_text_provider(
 | Anthropic | `ANTHROPIC_API_KEY`                 |
 | Google    | `GEMINI_API_KEY`，其次 `GOOGLE_API_KEY` |
 
-`temperature` 和 `max_tokens` 沒傳就不會送出，由 API 決定。
+`temperature` 和 `max_tokens` 沒傳就不會送出，由 API 決定。Anthropic 規定要有 `max_tokens`，沒傳就送 64000。
 
 `create_text_provider` 和各家文字模型類別都可以用 `base_url` 指定完整的端點網址。各家 Embedding 類別也支援自訂端點。
 
 ```python
-llm = create_text_provider("anthropic", model="claude-sonnet-4-5", base_url="https://my-proxy.example/v1/chat/completions")
+llm = create_text_provider("google", model="gemini-2.5-flash", base_url="https://my-proxy.example/v1/chat/completions")
 ```
 
-`openai` 走 Responses API，`base_url` 必須是 `/responses` 端點。網址是 `/chat/completions` 的服務，改用 [`openai_compatible`](#接其他相容服務)。
+`openai` 的 `base_url` 必須是 `/responses` 端點，`anthropic` 的必須是 `/messages` 端點。網址是 `/chat/completions` 的服務，改用 [`openai_compatible`](#接其他相容服務)。
 
 ## 問一個問題
 
@@ -102,7 +102,7 @@ await llm.exec(context)
 print(context["parsed_response"])  # {"fruits": [...]}
 ```
 
-OpenAI 要求訊息裡出現「JSON」這個字，否則會回傳錯誤。
+OpenAI 要求訊息裡出現「JSON」這個字，否則會回傳錯誤。Claude 不支援 `json_object`，見 [Anthropic](/docs/providers/anthropic#回傳-json)。
 
 解析失敗時 `parsed_response` 不會有值，`parse_error` 會有錯誤訊息。這個功能只在非串流的 `exec()` 有效。
 
@@ -119,18 +119,20 @@ result.content        # 回答文字
 result.tool_calls     # 模型要求呼叫的工具
 result.finish_reason  # stop、tool_calls、length（被長度上限截斷）、content_filter
 result.usage          # {"input": ..., "output": ..., "total": ..., "cached": ..., "reasoning": ...}
-result.reasoning      # 模型的推理內容，沒有就是 None
+result.reasoning      # 要帶回給模型的原始資料，沒有就是 None
 ```
 
 `usage` 的 `cached` 是 `input` 中命中快取的部分，`reasoning` 是 `output` 中用於推理的部分，API 沒提供就是 0。
 
 ### 帶回推理內容
 
-使用 OpenAI 或 DeepSeek 的推理模型時，把 `result.reasoning` 原樣放進 assistant 訊息的 `reasoning`，模型下一輪才能接著推理。DeepSeek 的思考模式搭配工具時，沒帶回會回傳 400。
+使用 OpenAI、Claude 或 DeepSeek 的推理模型時，把 `result.reasoning` 原樣放進 assistant 訊息的 `reasoning`，模型下一輪才能接著推理。DeepSeek 的思考模式搭配工具時，沒帶回會回傳 400。
 
 ```python
 messages.append({"role": "assistant", "content": result.content, "reasoning": result.reasoning})
 ```
+
+OpenAI 和 Claude 的 `reasoning` 是模型這一輪的完整輸出，沒有推理時也會有值，不適合拿來顯示。`content` 或 `tool_calls` 改過的訊息會以改過的內容為準，不帶推理。
 
 換了模型或端點時，hai 不會送出先前的推理內容，不必自己清掉。`exec()` 的工具呼叫會自動帶回。
 

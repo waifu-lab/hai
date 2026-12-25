@@ -4,6 +4,8 @@ title: Anthropic
 
 ## 使用 Claude
 
+`AnthropicText` 使用 Anthropic 的 [Messages API](https://platform.claude.com/docs/en/api/messages)。訊息、工具和回傳結果的格式與其他 provider 相同。
+
 ```python
 import os
 from hai.core import Flow
@@ -11,7 +13,7 @@ from hai.providers import AnthropicText
 
 llm = AnthropicText(
     api_key=os.environ["ANTHROPIC_API_KEY"],
-    model="claude-sonnet-4-5",
+    model="claude-opus-5-6",
 )
 
 result = await Flow(llm).run({
@@ -25,47 +27,69 @@ print(result["assistant_message"])
 
 | 參數               | 預設                | 說明                        |
 | ------------------ | ------------------- | --------------------------- |
-| `model`            | `claude-sonnet-4-5` |                             |
-| `temperature`      | `None`              | 不設就由 API 決定           |
-| `max_tokens`       | `None`              | 輸出長度上限，不設就由 API 決定 |
+| `model`            | `claude-sonnet-5-6` |                             |
+| `temperature`      | `None`              | 不設就不送出。Claude 4.7 以後的模型只接受 1 |
+| `max_tokens`       | `None`              | 輸出長度上限，包含思考。API 規定必填，不設就送 64000 |
 | `stream`           | `False`             |                             |
-| `reasoning_effort` | `None`              | `low`、`medium`、`high`     |
-| `thinking_budget`  | `None`              | 思考用的 token 數，至少 1024 |
-| `thinking_mode`    | `None`              | `adaptive`：讓模型自己決定  |
+| `reasoning_effort` | `None`              | 不設就由 API 決定，見下方   |
+| `base_url`         | `https://api.anthropic.com/v1/messages` | 必須是 Messages 端點 |
 | `extra_params`     | `{}`                | 其他要送給 API 的欄位       |
 | `timeout`          | `60.0`              |                             |
 | `max_retries`      | `3`                 |                             |
 
-## Extended thinking
+## 思考
 
-讓 Claude 先思考再回答，三種方式選一種：
-
-```python
-# 簡單設定強度
-llm = AnthropicText(api_key=key, reasoning_effort="medium")
-
-# 指定思考用的 token 數
-llm = AnthropicText(api_key=key, thinking_budget=8000)
-
-# 讓模型自己決定
-llm = AnthropicText(api_key=key, thinking_mode="adaptive")
-```
-
-開啟 thinking 時：
-
-- 不要設 `temperature`。
-- `max_tokens` 包含思考用的 token，要設的話必須大於 `thinking_budget`。
-- 三種方式不能同時用，設錯會直接拋 `ValueError`。
-
-用 `create_text_provider` 也能傳：
+用 `reasoning_effort` 設定強度。值會原樣送到 `output_config.effort`，可能有 `low`、`medium`、`high`、`xhigh`、`max`，各模型支援的不同，見 [Anthropic 說明](https://platform.claude.com/docs/en/build-with-claude/effort)：
 
 ```python
 from hai.providers import create_text_provider
 
 llm = create_text_provider(
     "anthropic",
-    model="claude-sonnet-4-5",
+    model="claude-opus-5-6",
     api_key=os.environ["ANTHROPIC_API_KEY"],
     reasoning_effort="high",
 )
 ```
+
+Claude 5 以後的模型預設就會思考。4.6 到 4.8 要自己開啟：
+
+```python
+llm = AnthropicText(api_key=key, model="claude-opus-4-8", extra_params={"thinking": {"type": "adaptive"}})
+```
+
+自己管理對話時，記得[帶回推理內容](/docs/providers#帶回推理內容)。先前的訊息、系統提示或工具改動後，較新的模型會丟掉之後的思考內容，所以只在後面附加訊息效果最好。
+
+## 提示快取
+
+hai 會開啟[自動快取](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)，對話變長時，重複的開頭會以較低的價格計費。寫入快取比一般輸入貴，只問一次的長提示可以關掉：
+
+```python
+llm = AnthropicText(api_key=key, extra_params={"cache_control": None})
+```
+
+`usage` 的 `input` 是完整的輸入，包含讀取和寫入快取的部分；`cached` 只算讀取。
+
+## 回傳 JSON
+
+Claude 不支援 `{"type": "json_object"}`，設了會拋 `ValueError`。改用 `json_schema`：
+
+```python
+import json
+
+llm.response_format = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "fruits",
+        "schema": {
+            "type": "object",
+            "properties": {"fruits": {"type": "array", "items": {"type": "string"}}},
+            "required": ["fruits"],
+            "additionalProperties": False,
+        },
+    },
+}
+data = json.loads(await llm.exec({"messages": [{"role": "user", "content": "列出三種水果"}]}))
+```
+
+輸出不符合 schema 時會拋 `ResponseError`。
