@@ -71,12 +71,11 @@ class OpenAIText(ResponsesText):
 class OpenAICompatibleText(ProviderText):
     """OpenAI-compatible chat completions at a full endpoint URL, using only an explicitly supplied key.
 
-    The output limit is sent as ``max_completion_tokens``. ``temperature`` and ``reasoning_effort``
+    The output limit is sent as ``max_tokens``. For an endpoint that only takes the newer name, use
+    ``extra_params={"max_completion_tokens": ...}`` instead. ``temperature`` and ``reasoning_effort``
     are passed on as is; whether they can be combined depends on the model. Takes the remaining options of
     :class:`ProviderText` as keywords.
     """
-
-    _max_tokens_field = "max_completion_tokens"
 
     def __init__(
         self,

@@ -160,6 +160,8 @@ llm = create_text_provider(
 )
 ```
 
+輸出上限以 `max_tokens` 送出。端點只接受 `max_completion_tokens` 時，不要設 `max_tokens`，改用 `extra_params={"max_completion_tokens": 1000}`。
+
 這個 provider 不讀取環境變數。只有明確傳入非空的 `api_key` 時，請求才會帶上 `Authorization: Bearer …`。
 
 Embedding 和語音轉文字對應 `ProviderEmbedding`、`ProviderSTT`。

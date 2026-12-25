@@ -85,7 +85,7 @@ def test_openai_compatible_without_key_ignores_env(monkeypatch, mock_http):
     assert str(request.url) == url
     assert "authorization" not in request.headers
     payload = mock_http.bodies()[0]
-    assert payload["max_completion_tokens"] == 100
+    assert payload["max_tokens"] == 100
     assert payload["reasoning_effort"] == "low"
     assert payload["seed"] == 42
 
@@ -495,8 +495,8 @@ THINKING = {"reasoning_effort": "low"}
 @pytest.mark.parametrize(
     ("cls", "limit_field", "options"),
     [
-        (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example"}),
-        (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example", **THINKING}),
+        (OpenAICompatibleText, "max_tokens", {"base_url": "https://chat.example"}),
+        (OpenAICompatibleText, "max_tokens", {"base_url": "https://chat.example", **THINKING}),
         (GoogleText, "max_tokens", {}),
         (OllamaText, "max_tokens", {}),
     ],
