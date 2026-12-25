@@ -10,6 +10,7 @@ from hai.providers import (
     Anthropic,
     AnthropicText,
     GoogleText,
+    OllamaText,
     OpenAICompatibleText,
     OpenAIEmbedding,
     OpenAIText,
@@ -480,3 +481,38 @@ def test_stream_skips_malformed_lines(mock_http):
     body = f": ping\n\ndata: {{oops\n\ndata: {json.dumps(text_events('x')[0])}\n\ndata: [DONE]\n\n"
     mock_http.handler = lambda _req: httpx.Response(200, text=body)
     assert run_exec(OpenAIText(api_key="k", stream=True))[0] == "x"
+
+
+THINKING = {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize(
+    ("cls", "limit_field", "options"),
+    [
+        (OpenAIText, "max_completion_tokens", {}),
+        (OpenAIText, "max_completion_tokens", THINKING),
+        (AnthropicText, "max_tokens", {}),
+        (AnthropicText, "max_tokens", THINKING),
+        (GoogleText, "max_tokens", {}),
+        (OllamaText, "max_tokens", {}),
+    ],
+)
+def test_temperature_and_max_tokens_are_sent_only_when_given(mock_http, cls, limit_field, options):
+    mock_http.handler = lambda _req: chat_response()
+    asyncio.run(cls(api_key="k", **options).call_once(HI))
+    asyncio.run(cls(api_key="k", temperature=1, max_tokens=2000, **options).call_once(HI))
+    default, explicit = mock_http.bodies()
+    assert not {"temperature", "max_tokens", "max_completion_tokens"} & default.keys()
+    assert explicit["temperature"] == 1
+    assert explicit[limit_field] == 2000
+
+
+@pytest.mark.parametrize("cls", [OpenAIText, AnthropicText])
+def test_thinking_rejects_other_temperatures(cls):
+    with pytest.raises(ValueError, match="temperature=1"):
+        cls(api_key="k", temperature=0.5, **THINKING)
+
+
+def test_anthropic_max_tokens_must_exceed_thinking_budget():
+    with pytest.raises(ValueError, match="thinking budget"):
+        AnthropicText(api_key="k", max_tokens=1024, **THINKING)

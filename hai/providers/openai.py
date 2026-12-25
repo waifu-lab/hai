@@ -6,9 +6,6 @@ from .providers import ProviderEmbedding, ProviderInfo, ProviderSTT, ProviderTex
 
 _API_KEY_ENV = ("OPENAI_API_KEY",)
 
-_DEFAULT_TEMPERATURE = 0.7
-_DEFAULT_MAX_TOKENS = 1500
-
 
 class OpenAI(ProviderInfo):
     def __init__(
@@ -30,12 +27,11 @@ class OpenAIText(ProviderText):
     The output limit is sent as ``max_completion_tokens``, which every chat model
     accepts; reasoning models (o-series, gpt-5) reject the legacy ``max_tokens``.
 
+    ``temperature`` and ``max_tokens`` are sent only when given.
+
     Set ``reasoning_effort`` when using a reasoning model. Those models only accept
-    the default temperature, so ``temperature`` is then left unset (passing anything
-    other than 1 raises), and reasoning tokens count against the output limit, so
-    ``max_tokens`` is left unset too unless given, letting the model use its own
-    maximum. Without ``reasoning_effort`` the defaults are ``temperature=0.7`` and
-    ``max_tokens=1500``.
+    the default temperature, so passing anything other than 1 then raises. Reasoning
+    tokens count against ``max_tokens``.
     """
 
     _max_tokens_field = "max_completion_tokens"
@@ -56,10 +52,7 @@ class OpenAIText(ProviderText):
         reasoning_effort: Optional[Literal["low", "medium", "high"]] = None,
         extra_params: Optional[Dict[str, Any]] = None,
     ):
-        if reasoning_effort is None:
-            temperature = _DEFAULT_TEMPERATURE if temperature is None else temperature
-            max_tokens = _DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens
-        elif temperature is not None and temperature != 1:
+        if reasoning_effort is not None and temperature not in (None, 1):
             raise ValueError(f"Reasoning models only support temperature=1, got {temperature}.")
 
         if self._requires_api_key:

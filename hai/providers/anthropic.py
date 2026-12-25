@@ -9,8 +9,6 @@ _ANTHROPIC_VERSION = "2023-06-01"
 
 _EFFORT_TO_BUDGET = {"low": 1024, "medium": 4096, "high": 16000}
 _MIN_THINKING_BUDGET = 1024
-_DEFAULT_TEMPERATURE = 0.7
-_DEFAULT_ANSWER_TOKENS = 1500
 
 
 def _resolve_thinking(
@@ -77,11 +75,9 @@ class AnthropicText(ProviderText):
 
     Conflicting combinations raise ``ValueError`` instead of being ignored.
 
-    With thinking on, Anthropic only accepts the default temperature, so ``temperature``
-    is left unset (passing anything other than 1 raises). Thinking tokens count against
-    ``max_tokens``, so when it is not given it defaults to the budget plus 1500 tokens
-    for the answer (adaptive uses the "high" budget). Without thinking the defaults are
-    ``temperature=0.7`` and ``max_tokens=1500``.
+    ``temperature`` and ``max_tokens`` are sent only when given. With thinking on,
+    Anthropic only accepts the default temperature, so passing anything other than 1
+    raises. Thinking tokens count against ``max_tokens``, which must exceed the budget.
     """
 
     def __init__(
@@ -102,16 +98,11 @@ class AnthropicText(ProviderText):
         extra_params: Optional[Dict[str, Any]] = None,
     ):
         thinking = _resolve_thinking(thinking_mode, thinking_budget, reasoning_effort)
-        if thinking is None:
-            temperature = _DEFAULT_TEMPERATURE if temperature is None else temperature
-            max_tokens = _DEFAULT_ANSWER_TOKENS if max_tokens is None else max_tokens
-        else:
-            if temperature is not None and temperature != 1:
+        if thinking is not None:
+            if temperature not in (None, 1):
                 raise ValueError(f"Extended thinking only supports temperature=1, got {temperature}.")
-            budget = thinking.get("budget_tokens", _EFFORT_TO_BUDGET["high"])
-            if max_tokens is None:
-                max_tokens = budget + _DEFAULT_ANSWER_TOKENS
-            elif "budget_tokens" in thinking and max_tokens <= budget:
+            budget = thinking.get("budget_tokens", 0)
+            if max_tokens is not None and max_tokens <= budget:
                 raise ValueError(f"max_tokens ({max_tokens}) must be greater than the thinking budget ({budget}).")
 
         super().__init__(

@@ -1,3 +1,5 @@
+from typing import Optional
+
 from .providers import ProviderInfo, ProviderText
 
 
@@ -22,8 +24,8 @@ class OllamaText(ProviderText):
         api_key: str = "ollama",
         model: str = "gemma3",
         base_url: str = "http://localhost:11434/v1/chat/completions",
-        temperature: float = 0.7,
-        max_tokens: int = 1500,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
         stream: bool = False,
         max_retries: int = 3,
         timeout: float = 60.0,
