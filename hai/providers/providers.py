@@ -287,9 +287,9 @@ class ProviderText(BaseNode):
         payload["messages"] = []
         for message in messages:
             reasoning = message.get("reasoning")
-            if isinstance(reasoning, dict):  # a plain string is the API's own field, not ours
+            if not isinstance(reasoning, str):  # a plain string is the API's own field, not ours
                 message = {k: v for k, v in message.items() if k != "reasoning"}
-                if reasoning["source"] == [self.base_url, payload["model"]]:
+                if reasoning and reasoning["source"] == [self.base_url, payload["model"]]:
                     message["reasoning_content"] = reasoning["data"]
             payload["messages"].append(message)
         payload["stream"] = self.stream

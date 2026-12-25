@@ -592,7 +592,11 @@ def test_call_once_reasoning_goes_back_only_to_its_source(mock_http, stream):
 @pytest.mark.parametrize("stream", [False, True])
 def test_no_reasoning(mock_http, stream):
     mock_http.handler = lambda _req: sse(text_events("x")) if stream else raw_response({"content": "x"})
-    assert asyncio.run(deepseek(stream=stream).call_once(HI)).reasoning is None
+    llm = deepseek(stream=stream)
+    turn = asyncio.run(llm.call_once(HI))
+    assert turn.reasoning is None
+    asyncio.run(llm.call_once([{"role": "assistant", "content": turn.content, "reasoning": turn.reasoning}]))
+    assert mock_http.bodies()[1]["messages"] == [{"role": "assistant", "content": "x"}]
 
 
 def test_stream_dropped_while_reasoning_is_retried(mock_http):
