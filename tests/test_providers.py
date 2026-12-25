@@ -511,9 +511,14 @@ def test_temperature_and_max_tokens_are_sent_only_when_given(mock_http, cls, lim
     assert explicit[limit_field] == 2000
 
 
-def test_thinking_rejects_other_temperatures():
-    with pytest.raises(ValueError, match="temperature=1"):
-        chat(temperature=0.5, **THINKING)
+@pytest.mark.parametrize("provider", ["openai", "openai_compatible", "anthropic", "google"])
+def test_temperature_with_reasoning_is_left_to_the_api(mock_http, provider):
+    mock_http.handler = lambda _req: httpx.Response(400)
+    url = "https://chat.example"
+    llm = create_text_provider(provider, "m", "k", base_url=url, temperature=0.7, reasoning_effort="low")
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.call_once(HI))
+    assert mock_http.bodies()[0]["temperature"] == 0.7
 
 
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"

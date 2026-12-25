@@ -415,10 +415,3 @@ def test_only_given_options_are_sent(mock_http):
     mock_http.handler = lambda _req: reply(False, text("ok"))
     call_once(openai())
     assert mock_http.bodies()[0].keys() == {"model", "input", "store", "stream"}
-
-
-def test_reasoning_effort_and_temperature():
-    with pytest.raises(ValueError, match="temperature=1"):
-        openai(temperature=0.5, reasoning_effort="xhigh")
-    # GPT-5.x takes a temperature with reasoning turned off
-    assert openai("gpt-5.4", temperature=0.5, reasoning_effort="none").temperature == 0.5

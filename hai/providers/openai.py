@@ -22,11 +22,6 @@ class OpenAI(ProviderInfo):
         )
 
 
-def _check_temperature(temperature: Optional[float], reasoning_effort: Optional[str]) -> None:
-    if reasoning_effort not in (None, "none") and temperature not in (None, 1):
-        raise ValueError(f"Reasoning models only support temperature=1, got {temperature}.")
-
-
 class OpenAIText(ResponsesText):
     """OpenAI models through the Responses API.
 
@@ -53,7 +48,6 @@ class OpenAIText(ResponsesText):
         reasoning_effort: Optional[str] = None,
         extra_params: Optional[Dict[str, Any]] = None,
     ):
-        _check_temperature(temperature, reasoning_effort)
         super().__init__(
             name=name,
             api_key=resolve_api_key(api_key, _API_KEY_ENV, "OpenAI"),
@@ -77,7 +71,8 @@ class OpenAIText(ResponsesText):
 class OpenAICompatibleText(ProviderText):
     """OpenAI-compatible chat completions at a full endpoint URL, using only an explicitly supplied key.
 
-    The output limit is sent as ``max_completion_tokens``. Takes the remaining options of
+    The output limit is sent as ``max_completion_tokens``. ``temperature`` and ``reasoning_effort``
+    are passed on as is; whether they can be combined depends on the model. Takes the remaining options of
     :class:`ProviderText` as keywords.
     """
 
@@ -94,7 +89,6 @@ class OpenAICompatibleText(ProviderText):
         extra_params: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ):
-        _check_temperature(temperature, reasoning_effort)
         super().__init__(name=name, api_key=api_key, base_url=base_url, model=model, temperature=temperature, **kwargs)
         self.reasoning_effort = reasoning_effort
         self.extra_params = extra_params or {}
