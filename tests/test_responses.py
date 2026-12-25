@@ -39,9 +39,9 @@ def call(n, name="echo"):
     }
 
 
-def text(*parts, status="completed"):
+def text(*parts, status="completed", **extra):
     content = [{"type": "output_text", "text": part, "annotations": [], "logprobs": []} for part in parts]
-    return {"id": "msg_1", "type": "message", "role": "assistant", "status": status, "content": content}
+    return {"id": "msg_1", "type": "message", "role": "assistant", "status": status, "content": content, **extra}
 
 
 REFUSAL = {
@@ -124,10 +124,11 @@ both = pytest.mark.parametrize("stream", [False, True])
 
 
 @both
-def test_two_tool_rounds_send_everything_back_in_order(mock_http, stream):
+def test_two_tool_rounds_send_the_output_back_as_it_was(mock_http, stream):
+    commentary = text("Let me check.", phase="commentary")
     replies(
         mock_http,
-        reply(stream, reasoning(1), text("Let me check."), call(1)),
+        reply(stream, reasoning(1), commentary, reasoning(4), call(1)),
         reply(stream, reasoning(2), call(2), call(3)),
         reply(stream, reasoning(3), text("done")),
     )
@@ -155,15 +156,11 @@ def test_two_tool_rounds_send_everything_back_in_order(mock_http, stream):
         "stream": stream,
     }
 
-    def called(n):
-        arguments = json.dumps({"text": f"t{n}"})
-        return {"type": "function_call", "call_id": f"call_{n}", "name": "echo", "arguments": arguments}
-
     def output(n):
         return {"type": "function_call_output", "call_id": f"call_{n}", "output": f"t{n}"}
 
-    round_1 = [reasoning(1), {"role": "assistant", "content": "Let me check."}, called(1), output(1)]
-    round_2 = [reasoning(2), called(2), called(3), output(2), output(3)]
+    round_1 = [reasoning(1), commentary, reasoning(4), call(1), output(1)]
+    round_2 = [reasoning(2), call(2), call(3), output(2), output(3)]
     assert second == {**first, "input": opening + round_1}
     assert third == {**first, "input": opening + round_1 + round_2}
     # The conversation itself stays in Chat format
@@ -192,20 +189,21 @@ def test_call_once_result(mock_http, stream):
         ],
         "finish_reason": "tool_calls",
         "usage": {"input": 81, "output": 1035, "total": 1116, "cached": 64, "reasoning": 1024},
-        "reasoning": {"source": [URL, "gpt-6.3-astra"], "data": [reasoning(1)]},
+        "reasoning": {"source": [URL, "gpt-6.3-astra"], "data": [reasoning(1), call(1)]},
     }
     turn = call_once(llm)
-    assert (turn.content, turn.tool_calls, turn.finish_reason, turn.reasoning) == ("ab", [], "stop", None)
+    assert (turn.content, turn.tool_calls, turn.finish_reason) == ("ab", [], "stop")
+    assert turn.reasoning["data"] == [text("a", "b")]
 
 
-def test_reasoning_is_dropped_for_another_model_or_api(mock_http):
+def test_output_is_rebuilt_for_another_model_or_api(mock_http):
     mock_http.handler = lambda _req: reply(False, text("ok"))
 
     def answer(value, **extra):
         return {"role": "assistant", "content": "a", "reasoning": value, **extra}
 
     messages = [
-        answer({"source": [URL, "gpt-6.3-astra"], "data": [reasoning(1)]}),
+        answer({"source": [URL, "gpt-6.3-astra"], "data": [reasoning(1), text("a")]}),
         answer({"source": ["https://api.deepseek.com/chat/completions", "deepseek-flash"], "data": "thought"}),
         answer("ollama's own field", reasoning_content="raw text of another API"),
         *HI,
@@ -214,10 +212,28 @@ def test_reasoning_is_dropped_for_another_model_or_api(mock_http):
     call_once(openai(), messages)
     call_once(openai("gpt-6.2-sol"), messages)
     same, other = (b["input"] for b in mock_http.bodies())
-    plain = [{"role": "assistant", "content": "a"}] * 3 + HI
-    assert same == [reasoning(1), *plain]
-    assert other == plain
+    plain = {"role": "assistant", "content": "a"}
+    assert same == [reasoning(1), text("a"), plain, plain, *HI]
+    assert other == [plain, plain, plain, *HI]
     assert json.dumps(messages) == before
+
+
+def test_output_is_rebuilt_when_the_message_was_edited(mock_http):
+    replies(mock_http, reply(False, reasoning(1), text("secret"), call(1), call(2)), *[reply(False, text("ok"))] * 3)
+    llm = openai()
+    turn = call_once(llm, tools=[ECHO])
+    message = {"role": "assistant", "content": turn.content, "tool_calls": turn.tool_calls, "reasoning": turn.reasoning}
+    call_once(llm, [message])
+    call_once(llm, [{**message, "content": "[removed]"}])
+    call_once(llm, [{**message, "tool_calls": turn.tool_calls[:1]}])
+
+    def rebuilt(n):
+        return {"type": "function_call", "call_id": f"call_{n}", **turn.tool_calls[n - 1]["function"]}
+
+    _, unchanged, content, calls = (b["input"] for b in mock_http.bodies())
+    assert unchanged == [reasoning(1), text("secret"), call(1), call(2)]
+    assert content == [{"role": "assistant", "content": "[removed]"}, rebuilt(1), rebuilt(2)]
+    assert calls == [{"role": "assistant", "content": "secret"}, rebuilt(1)]
 
 
 def test_multimodal_input(mock_http):
@@ -253,6 +269,29 @@ def test_incomplete(mock_http, stream, reason, finish):
     mock_http.handler = lambda _req: reply(stream, partial, status="incomplete", reason=reason)
     turn = call_once(openai(stream=stream))
     assert (turn.content, turn.finish_reason, turn.usage["output"]) == ("half an ans", finish, 1035)
+
+
+@both
+def test_continued_after_truncation(mock_http, stream):
+    """As Shuvi does it: leave out the calls, then join content and data of both parts."""
+    cut = {**call(1), "arguments": '{"text": "t', "status": "incomplete"}
+    half = text("Hel", status="incomplete")
+    replies(
+        mock_http,
+        reply(stream, reasoning(1), half, cut, status="incomplete", reason="max_output_tokens"),
+        reply(stream, reasoning(2), text("lo")),
+        reply(stream, text("ok")),
+    )
+    llm = openai(stream=stream)
+    first = call_once(llm, tools=[ECHO])
+    assert (first.finish_reason, len(first.tool_calls)) == ("length", 1)
+    message = {"role": "assistant", "content": first.content, "reasoning": first.reasoning}
+    second = call_once(llm, [message])
+    joined = {**second.reasoning, "data": first.reasoning["data"] + second.reasoning["data"]}
+    call_once(llm, [{"role": "assistant", "content": first.content + second.content, "reasoning": joined}])
+    _, continuing, after = (b["input"] for b in mock_http.bodies())
+    assert continuing == [reasoning(1), half]
+    assert after == [reasoning(1), half, reasoning(2), text("lo")]
 
 
 @both

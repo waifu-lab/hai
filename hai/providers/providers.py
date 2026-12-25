@@ -126,7 +126,7 @@ class TurnResult(BaseModel):
 
     To let the model continue from its own reasoning, put ``reasoning`` unchanged on the
     assistant message under the same key. It is only sent back to the endpoint and model
-    it came from.
+    it came from. Its ``data`` is whatever that API wants back, not text for display.
     """
 
     content: str

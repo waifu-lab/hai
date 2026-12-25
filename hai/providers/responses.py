@@ -25,6 +25,20 @@ def _to_content(content: Any) -> Any:
     return parts
 
 
+def _read_output(output: List[Dict[str, Any]]) -> Tuple[str, List[Dict[str, Any]]]:
+    """Text and Chat-format tool calls of a response's output items."""
+    content = ""
+    tool_calls = []
+    for item in output:
+        if item["type"] == "message":
+            # A refusal is what the model answered, so it is returned as the text
+            content += "".join(part.get("text") or part.get("refusal") or "" for part in item["content"])
+        elif item["type"] == "function_call":
+            function = {"name": item["name"], "arguments": item["arguments"]}
+            tool_calls.append({"id": item["call_id"], "type": "function", "function": function})
+    return content, tool_calls
+
+
 def _to_input(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Convert Chat messages to Responses input items."""
     items: List[Dict[str, Any]] = []
@@ -34,14 +48,16 @@ def _to_input(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             output = _to_content(content)
             items.append({"type": "function_call_output", "call_id": message["tool_call_id"], "output": output})
         elif message["role"] == "assistant":
-            # Reasoning comes before the text and calls it led to. A string is raw reasoning of another API.
-            if isinstance(message.get("reasoning_content"), list):
-                items.extend(message["reasoning_content"])
             if isinstance(content, list):
                 content = "".join(part.get("text", "") for part in content)
+            tool_calls = message.get("tool_calls") or []
+            output = message.get("reasoning_content")  # a string is raw reasoning of another API
+            if isinstance(output, list) and _read_output(output) == (content or "", tool_calls):
+                items.extend(output)
+                continue
             if content:
                 items.append({"role": "assistant", "content": content})
-            for call in message.get("tool_calls") or []:
+            for call in tool_calls:
                 items.append({"type": "function_call", "call_id": call["id"], **call["function"]})
         else:
             items.append({"role": message["role"], "content": _to_content(content)})
@@ -52,8 +68,9 @@ class ResponsesText(ProviderText):
     """:class:`ProviderText` speaking the OpenAI Responses API (``/v1/responses``).
 
     Only the wire format differs: messages, tools, ``response_format`` and results stay in
-    Chat Completions format. Nothing is stored by OpenAI; the encrypted reasoning that is
-    returned instead is kept in ``reasoning`` and sent back with the conversation.
+    Chat Completions format. Nothing is stored by OpenAI. ``reasoning`` holds the output
+    items as received, encrypted reasoning included, and they are sent back in place of
+    the message. A message whose text or tool calls were edited since is sent without them.
     """
 
     _max_tokens_field = "max_output_tokens"
@@ -84,28 +101,22 @@ class ResponsesText(ProviderText):
         if data.get("error"):
             raise ResponseError(data["error"]["code"], data["error"]["message"])
 
-        content = ""
-        reasoning = []
-        tool_calls = []
-        for item in data["output"]:
-            if item["type"] == "reasoning":
-                reasoning.append(item)
-            elif item["type"] == "message":
-                # A refusal is what the model answered, so it is returned as the text
-                content += "".join(part.get("text") or part.get("refusal") or "" for part in item["content"])
-            elif item["type"] == "function_call":
-                function = {"name": item["name"], "arguments": item["arguments"]}
-                tool_calls.append({"id": item["call_id"], "type": "function", "function": function})
-
+        output = data["output"]
+        content, tool_calls = _read_output(output)
         if data["status"] == "incomplete":
+            # Calls of a cut off response are not run, and a call without its result is rejected
+            output = [item for item in output if item["type"] != "function_call"]
             reason = data["incomplete_details"]["reason"]
             finish_reason = "length" if reason == "max_output_tokens" else reason
         else:
             finish_reason = "tool_calls" if tool_calls else "stop"
 
-        message = {"role": "assistant", "content": content, "tool_calls": tool_calls}
-        if reasoning:
-            message["reasoning_content"] = reasoning
+        message = {
+            "role": "assistant",
+            "content": content,
+            "tool_calls": tool_calls,
+            "reasoning_content": output,
+        }
         return message, finish_reason, self._parse_usage(data.get("usage"))
 
     def _parse_usage(self, raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
