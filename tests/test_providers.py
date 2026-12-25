@@ -8,7 +8,6 @@ from hai.core import Flow
 from hai.providers import (
     TEXT_PROVIDERS,
     Anthropic,
-    AnthropicText,
     GoogleText,
     OllamaText,
     OpenAICompatibleText,
@@ -62,7 +61,7 @@ def test_api_key_read_from_env(monkeypatch):
 
 def test_base_url_override(mock_http):
     mock_http.handler = lambda _req: chat_response("from proxy")
-    llm = AnthropicText(api_key="k", base_url="https://proxy.example/v1/chat/completions")
+    llm = GoogleText(api_key="k", base_url="https://proxy.example/v1/chat/completions")
     context = asyncio.run(Flow(llm).run({"messages": [{"role": "user", "content": "hi"}]}))
     assert context["assistant_message"] == "from proxy"
     assert str(mock_http.requests[0].url) == "https://proxy.example/v1/chat/completions"
@@ -91,7 +90,7 @@ def test_openai_compatible_without_key_ignores_env(monkeypatch, mock_http):
     assert payload["seed"] == 42
 
 
-@pytest.mark.parametrize("provider", ["anthropic", "openai_compatible"])
+@pytest.mark.parametrize("provider", ["google", "openai_compatible"])
 def test_create_text_provider_base_url_and_key(provider, mock_http):
     mock_http.handler = lambda _req: chat_response()
     url = "https://proxy.example/v1/chat/completions"
@@ -498,8 +497,6 @@ THINKING = {"reasoning_effort": "low"}
     [
         (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example"}),
         (OpenAICompatibleText, "max_completion_tokens", {"base_url": "https://chat.example", **THINKING}),
-        (AnthropicText, "max_tokens", {}),
-        (AnthropicText, "max_tokens", THINKING),
         (GoogleText, "max_tokens", {}),
         (OllamaText, "max_tokens", {}),
     ],
@@ -514,15 +511,9 @@ def test_temperature_and_max_tokens_are_sent_only_when_given(mock_http, cls, lim
     assert explicit[limit_field] == 2000
 
 
-@pytest.mark.parametrize("cls", [OpenAIText, AnthropicText])
-def test_thinking_rejects_other_temperatures(cls):
+def test_thinking_rejects_other_temperatures():
     with pytest.raises(ValueError, match="temperature=1"):
-        cls(api_key="k", temperature=0.5, **THINKING)
-
-
-def test_anthropic_max_tokens_must_exceed_thinking_budget():
-    with pytest.raises(ValueError, match="thinking budget"):
-        AnthropicText(api_key="k", max_tokens=1024, **THINKING)
+        chat(temperature=0.5, **THINKING)
 
 
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"

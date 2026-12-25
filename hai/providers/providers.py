@@ -52,6 +52,17 @@ _TRANSPORT_ERRORS = (
 )
 
 
+# Counterparts of 429 and 5xx in a response that started with HTTP 200: OpenAI's, then Anthropic's
+_RETRYABLE_CODES = (
+    "server_error",
+    "rate_limit_exceeded",
+    "api_error",
+    "overloaded_error",
+    "rate_limit_error",
+    "timeout_error",
+)
+
+
 class StreamInterruptedError(Exception):
     """A streaming turn failed after some content had already been passed to ``on_chunk``.
 
@@ -71,7 +82,7 @@ def _is_retryable(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     if isinstance(exc, ResponseError):
-        return exc.code in ("server_error", "rate_limit_exceeded")
+        return exc.code in _RETRYABLE_CODES
     return isinstance(exc, (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError))
 
 
@@ -233,7 +244,8 @@ class ProviderText(BaseNode):
                 message, finish_reason, _, data = await self._one_turn(client, headers, payload, on_chunk)
                 # Non-stream asks again even when the model named no tool; stream takes that as the final answer
                 has_calls = message.get("tool_calls") or not payload["stream"]
-                if not (finish_reason == "tool_calls" and tools and has_calls):
+                # pause_turn: Claude stopped between its own server tools and goes on when sent its message back
+                if finish_reason != "pause_turn" and not (finish_reason == "tool_calls" and tools and has_calls):
                     break
                 tool_rounds += 1
                 if tool_rounds > self.max_tool_rounds:

@@ -77,11 +77,11 @@ def create_text_provider(
 
     `base_url` overrides the full endpoint URL and is required for `openai_compatible`.
 
-    `temperature` and `max_tokens` are left to the API when None.
+    `temperature` and `max_tokens` are left to the API when None, except that Anthropic requires
+    `max_tokens` and gets 64000.
 
     `reasoning_effort`:
-    - OpenAI and OpenAI-compatible endpoints: passed on as is, see the model's documentation for its values
-    - Anthropic: mapped to `thinking.budget_tokens` (low=1024, medium=4096, high=16000)
+    - OpenAI, Anthropic and OpenAI-compatible endpoints: passed on as is, see the model's documentation for its values
 
     Use `extra_params` to inject provider-specific raw payload fields.
     """
