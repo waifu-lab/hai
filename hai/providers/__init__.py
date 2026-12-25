@@ -81,7 +81,7 @@ def create_text_provider(
     `max_tokens` and gets 64000.
 
     `reasoning_effort`:
-    - OpenAI, Anthropic and OpenAI-compatible endpoints: passed on as is, see the model's documentation for its values
+    - Passed on as is, see the model's documentation for its values. Not available for Ollama.
 
     Use `extra_params` to inject provider-specific raw payload fields.
     """
@@ -100,7 +100,7 @@ def create_text_provider(
         init_kwargs["api_key"] = api_key
     if base_url is not None:
         init_kwargs["base_url"] = base_url
-    if provider in ("openai", "openai_compatible", "anthropic"):
+    if provider in ("openai", "openai_compatible", "anthropic", "google"):
         init_kwargs["reasoning_effort"] = reasoning_effort
         init_kwargs["extra_params"] = extra_params or {}
 

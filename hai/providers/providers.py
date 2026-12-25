@@ -409,6 +409,7 @@ class ProviderText(BaseNode):
         """Read (message, finish_reason, usage) from the SSE *lines*, passing each text chunk to *emit*."""
         content = ""
         reasoning = None
+        data = choice = None
         tool_calls: Dict[int, Dict[str, Any]] = {}
         finish_reason = None
         usage = None
@@ -451,7 +452,11 @@ class ProviderText(BaseNode):
                 call["id"] += fragment.get("id", "")
                 for key in ("name", "arguments"):
                     call["function"][key] += fragment.get("function", {}).get(key, "")
+                if "extra_content" in fragment:  # Gemini's thought signature
+                    call["extra_content"] = fragment["extra_content"]
 
+        if choice is None:
+            raise ValueError(f"API returned no choices: {data}")
         if not done_received and not tool_calls:
             warnings.warn("Stream ended before [DONE] was received; response may be incomplete.", stacklevel=2)
 

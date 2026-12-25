@@ -39,7 +39,7 @@ llm = create_text_provider(
 `create_text_provider` 和各家文字模型類別都可以用 `base_url` 指定完整的端點網址。各家 Embedding 類別也支援自訂端點。
 
 ```python
-llm = create_text_provider("google", model="gemini-2.5-flash", base_url="https://my-proxy.example/v1/chat/completions")
+llm = create_text_provider("google", model="gemini-helium", base_url="https://my-proxy.example/v1/chat/completions")
 ```
 
 `openai` 的 `base_url` 必須是 `/responses` 端點，`anthropic` 的必須是 `/messages` 端點。網址是 `/chat/completions` 的服務，改用 [`openai_compatible`](#接其他相容服務)。
@@ -126,7 +126,7 @@ result.reasoning      # 要帶回給模型的原始資料，沒有就是 None
 
 ### 帶回推理內容
 
-使用 OpenAI、Claude 或 DeepSeek 的推理模型時，把 `result.reasoning` 原樣放進 assistant 訊息的 `reasoning`，模型下一輪才能接著推理。DeepSeek 的思考模式搭配工具時，沒帶回會回傳 400。
+使用 OpenAI、Claude、Gemini 或 DeepSeek 的推理模型時，把 `result.reasoning` 原樣放進 assistant 訊息的 `reasoning`，模型下一輪才能接著推理。DeepSeek 的思考模式和 Gemini 3 以後的模型搭配工具時，沒帶回會回傳 400。
 
 ```python
 messages.append({"role": "assistant", "content": result.content, "reasoning": result.reasoning})
