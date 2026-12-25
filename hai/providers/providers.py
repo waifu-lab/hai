@@ -132,6 +132,17 @@ async def _post_json_with_retry(
     raise AssertionError("unreachable")
 
 
+def _usable_call(call: Dict[str, Any]) -> Dict[str, Any]:
+    """*call*, without its arguments if the model wrote anything but a JSON object: APIs reject the history."""
+    function = call["function"]
+    try:
+        if isinstance(json.loads(function["arguments"] or "{}"), dict):
+            return call
+    except json.JSONDecodeError:
+        pass
+    return {**call, "function": {**function, "arguments": "{}"}}
+
+
 class ToolLoopLimitError(RuntimeError):
     """The model kept requesting tool calls past ``max_tool_rounds``."""
 
@@ -303,10 +314,12 @@ class ProviderText(BaseNode):
         payload["messages"] = []
         for message in messages:
             reasoning = message.get("reasoning")
-            if not isinstance(reasoning, str):  # a plain string is the API's own field, not ours
-                message = {k: v for k, v in message.items() if k != "reasoning"}
-                if reasoning and reasoning["source"] == [self.base_url, payload["model"]]:
-                    message["reasoning_content"] = reasoning["data"]
+            message = {k: v for k, v in message.items() if k != "reasoning"}
+            # A plain string is the field some APIs use themselves, not ours
+            if isinstance(reasoning, dict) and reasoning["source"] == [self.base_url, payload["model"]]:
+                message["reasoning_content"] = reasoning["data"]
+            if message.get("tool_calls"):
+                message["tool_calls"] = [_usable_call(call) for call in message["tool_calls"]]
             payload["messages"].append(message)
         payload["stream"] = self.stream
         if self.stream:
@@ -332,9 +345,10 @@ class ProviderText(BaseNode):
             data = await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
             message, finish_reason, usage = self._parse_response(data)
 
-        if message.get("reasoning_content") is not None:
-            message = dict(message)  # the raw response stays as received
-            reasoning = message.pop("reasoning_content")
+        message = dict(message)  # the raw response stays as received
+        message.pop("reasoning", None)  # some APIs use this name for plain text
+        reasoning = message.pop("reasoning_content", None)
+        if reasoning is not None:
             message["reasoning"] = {"source": [self.base_url, payload["model"]], "data": reasoning}
         return message, finish_reason, usage, data
 
@@ -387,12 +401,8 @@ class ProviderText(BaseNode):
                     if 400 <= response.status_code < 500:
                         body = await response.aread()
                         # TODO: Replace with a custom error
-                        logger.error(
-                            "HTTP %s from %s: %s",
-                            response.status_code,
-                            self.base_url,
-                            body.decode(errors="replace"),
-                        )
+                        text = body.decode(errors="replace")
+                        logger.error("HTTP %s from %s: %s", response.status_code, self.base_url, text)
                     if response.status_code >= 400:
                         response.raise_for_status()
                     return await self._parse_stream(response.aiter_lines(), emit)
@@ -438,7 +448,7 @@ class ProviderText(BaseNode):
                 continue
 
             choice = data["choices"][0]
-            delta = choice.get("delta", {})
+            delta = choice.get("delta") or {}
             finish_reason = choice.get("finish_reason") or finish_reason
 
             if delta.get("reasoning_content") is not None:
@@ -448,14 +458,14 @@ class ProviderText(BaseNode):
                 content += delta["content"]
                 await emit(delta["content"])
 
-            for fragment in delta.get("tool_calls", []):
+            for fragment in delta.get("tool_calls") or []:
                 call = tool_calls.setdefault(
                     fragment.get("index", 0),
                     {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
                 )
-                call["id"] += fragment.get("id", "")
+                call["id"] += fragment.get("id") or ""
                 for key in ("name", "arguments"):
-                    call["function"][key] += fragment.get("function", {}).get(key, "")
+                    call["function"][key] += (fragment.get("function") or {}).get(key) or ""
                 if "extra_content" in fragment:  # Gemini's thought signature
                     call["extra_content"] = fragment["extra_content"]
 

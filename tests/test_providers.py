@@ -241,9 +241,66 @@ def run_exec(llm, **context):
     return asyncio.run(llm.exec(context)), context
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_plain_string_reasoning_is_dropped(mock_http, stream):
+    """Ollama and OpenRouter name their field ``reasoning`` too."""
+    message = {"role": "assistant", "content": "", "tool_calls": [CALL], "reasoning": "hmm"}
+    thought = {"choices": [{"delta": {"reasoning": "hmm"}}]}
+    first = sse([thought, *CALL_EVENTS]) if stream else raw_response(message, "tool_calls")
+
+    def last():
+        return sse([thought, *text_events("x")]) if stream else raw_response({"content": "x", "reasoning": "hmm"})
+
+    reply_with(mock_http, first, last(), last())
+    llm = chat(stream=stream)
+    assert run_exec(llm, tools=[echo])[0] == "x"
+    assert "reasoning" not in mock_http.bodies()[1]["messages"][1]
+    turn = asyncio.run(llm.call_once([*HI, message]))
+    assert (turn.content, turn.reasoning) == ("x", None)
+    assert "reasoning" not in mock_http.bodies()[2]["messages"][1]
+
+
+@pytest.mark.parametrize("arguments", ['{"text": "a', "[1]", "null", " "])
+@pytest.mark.parametrize("provider", ["openai", "openai_compatible", "anthropic", "google", "ollama"])
+def test_unusable_tool_arguments_in_history(mock_http, provider, arguments):
+    """The call failed when the model made it; its result stays, but the arguments would be rejected."""
+    mock_http.handler = lambda _req: httpx.Response(400)
+    broken = {**CALL, "function": {"name": "echo", "arguments": arguments}}
+    messages = [
+        *HI,
+        {"role": "assistant", "content": "", "tool_calls": [broken, {**CALL, "id": "c2"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "error"},
+        {"role": "tool", "tool_call_id": "c2", "content": "yo"},
+    ]
+    before = json.dumps(messages)
+    llm = create_text_provider(provider, "m", "k", base_url="https://chat.example")
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.call_once(messages))
+    body = mock_http.bodies()[0]
+    if provider == "openai":
+        sent = [json.loads(item["arguments"]) for item in body["input"] if item.get("type") == "function_call"]
+    elif provider == "anthropic":
+        sent = [block["input"] for block in body["messages"][1]["content"]]
+    else:
+        sent = [json.loads(call["function"]["arguments"]) for call in body["messages"][1]["tool_calls"]]
+    assert sent == [{}, {"text": "yo"}]
+    assert json.dumps(messages) == before
+
+
+def test_stream_nulls(mock_http):
+    parts = [
+        {"index": 0, "id": "c1", "function": {"name": "echo", "arguments": None}},
+        {"index": 0, "id": None, "function": {"name": None, "arguments": '{"text": "yo"}'}},
+        {"index": 0, "function": None},
+    ]
+    deltas = [{"content": "x", "tool_calls": None}, *({"tool_calls": [part]} for part in parts), None]
+    mock_http.handler = lambda _req: sse([{"choices": [{"delta": delta}]} for delta in deltas])
+    turn = asyncio.run(chat(stream=True).call_once(HI))
+    assert (turn.content, turn.tool_calls) == ("x", [CALL])
+
+
 def test_exec_tool_loop_sends_model_message_back_unchanged(mock_http):
-    # A plain-string "reasoning" is a field of the API itself (Ollama, OpenRouter), not ours
-    message = {"role": "assistant", "content": "", "tool_calls": [CALL], "refusal": None, "reasoning": "hmm"}
+    message = {"role": "assistant", "content": "", "tool_calls": [CALL], "refusal": None}
     reply_with(mock_http, raw_response(message, "tool_calls"), chat_response("done"))
     result, context = run_exec(chat(), tools=[echo])
     assert result == context["assistant_message"] == "done"

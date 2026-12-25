@@ -111,12 +111,7 @@ class ResponsesText(ProviderText):
         else:
             finish_reason = "tool_calls" if tool_calls else "stop"
 
-        message = {
-            "role": "assistant",
-            "content": content,
-            "tool_calls": tool_calls,
-            "reasoning_content": output,
-        }
+        message = {"role": "assistant", "content": content, "tool_calls": tool_calls, "reasoning_content": output}
         return message, finish_reason, self._parse_usage(data.get("usage"))
 
     def _parse_usage(self, raw: Optional[Dict[str, Any]]) -> Dict[str, int]:

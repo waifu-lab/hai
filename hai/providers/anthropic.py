@@ -230,12 +230,9 @@ class AnthropicText(ProviderText):
         if stop_reason != "tool_use":
             # Calls of a cut off response are not run, and a call without its result is rejected
             blocks = [block for block in blocks if block["type"] != "tool_use"]
-        message = {
-            "role": "assistant",
-            "content": content,
-            "tool_calls": tool_calls,
-            "reasoning_content": blocks,
-        }
+        # Only an object is accepted back as input
+        blocks = [block if isinstance(block.get("input", {}), dict) else {**block, "input": {}} for block in blocks]
+        message = {"role": "assistant", "content": content, "tool_calls": tool_calls, "reasoning_content": blocks}
         return message, _FINISH_REASONS.get(stop_reason, stop_reason), self._parse_usage(data["usage"])
 
     def _parse_usage(self, raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
@@ -280,8 +277,6 @@ class AnthropicText(ProviderText):
                     block["thinking"] += delta["thinking"]
                 elif delta["type"] == "signature_delta":
                     block["signature"] = delta["signature"]
-                elif delta["type"] == "citations_delta":
-                    block["citations"] = [*(block.get("citations") or []), delta["citation"]]
                 elif delta["type"] == "input_json_delta":
                     inputs[event["index"]] = inputs.get(event["index"], "") + delta["partial_json"]
             elif kind == "message_delta":

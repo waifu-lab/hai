@@ -343,14 +343,24 @@ def test_stream_failure_after_text(mock_http, end):
     assert len(mock_http.requests) == 1
 
 
-def test_stream_keeps_citations(mock_http):
+def test_stream_skips_unknown_deltas(mock_http):
     citation = {"type": "web_search_result_location", "url": "https://x.example"}
     opening, *rest = block_events(0, text("ab"))
     cite = {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": citation}}
     *_, end, stop = events()
     mock_http.handler = lambda _req: sse(start(), opening, cite, *rest, end, stop)
     turn = call_once(claude(stream=True))
-    assert turn.reasoning["data"] == [{**text("ab"), "citations": [citation]}]
+    assert turn.reasoning["data"] == [text("ab")]
+
+
+@both
+def test_unusable_tool_input_goes_back_with_its_thinking(mock_http, stream):
+    broken = {**call(1), "input": '{"text": "t' if stream else [1]}
+    replies(mock_http, reply(stream, thinking(1), broken, stop="tool_use"), reply(stream, text("ok")))
+    assert run_exec(claude(stream=stream), tools=[ECHO])[0] == "ok"
+    sent = mock_http.bodies()[1]["messages"]
+    assert sent[1] == assistant(thinking(1), {**call(1), "input": {}})
+    assert "arguments" in sent[2]["content"][0]["content"]
 
 
 def test_only_required_options_are_sent(mock_http):
