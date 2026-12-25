@@ -133,7 +133,7 @@ class GoogleEmbedding(ProviderEmbedding):
         self,
         name: str = "GoogleEmbedding",
         api_key: Optional[str] = None,
-        model: str = "text-embedding-004",
+        model: str = "gemini-embedding-001",
         base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
         max_retries: int = 3,
         timeout: float = 30.0,
