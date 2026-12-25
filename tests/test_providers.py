@@ -239,7 +239,8 @@ def run_exec(llm, **context):
 
 
 def test_exec_tool_loop_sends_model_message_back_unchanged(mock_http):
-    message = {"role": "assistant", "content": "", "tool_calls": [CALL], "reasoning_content": "hmm"}
+    # A plain-string "reasoning" is a field of the API itself (Ollama, OpenRouter), not ours
+    message = {"role": "assistant", "content": "", "tool_calls": [CALL], "refusal": None, "reasoning": "hmm"}
     reply_with(mock_http, raw_response(message, "tool_calls"), chat_response("done"))
     result, context = run_exec(OpenAIText(api_key="k"), tools=[echo])
     assert result == context["assistant_message"] == "done"
@@ -379,6 +380,7 @@ def test_call_once_returns_tool_calls_and_usage(mock_http, stream):
         "tool_calls": [CALL],
         "finish_reason": "tool_calls",
         "usage": PARSED_USAGE,
+        "reasoning": None,
     }
     assert mock_http.bodies()[0]["messages"] == [{"role": "system", "content": "sys"}, *HI]
 
@@ -393,6 +395,7 @@ def test_call_once_defaults(mock_http, stream):
         "tool_calls": [],
         "finish_reason": "",
         "usage": NO_USAGE,
+        "reasoning": None,
     }
 
 
@@ -516,3 +519,82 @@ def test_thinking_rejects_other_temperatures(cls):
 def test_anthropic_max_tokens_must_exceed_thinking_budget():
     with pytest.raises(ValueError, match="thinking budget"):
         AnthropicText(api_key="k", max_tokens=1024, **THINKING)
+
+
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+
+
+def deepseek(model="deepseek-flash", base_url=DEEPSEEK_URL, **options):
+    return OpenAICompatibleText(base_url=base_url, model=model, api_key="k", **options)
+
+
+def thinking_reply(stream, thought, content=None, call=False):
+    """One reply that thinks, then answers or calls ``echo``."""
+    if not stream:
+        message = {"role": "assistant", "content": content, "reasoning_content": thought}
+        if call:
+            message["tool_calls"] = [CALL]
+        return raw_response(message, "tool_calls" if call else "stop")
+    thoughts = [{"choices": [{"delta": {"content": None, "reasoning_content": part}}]} for part in thought]
+    return sse([*thoughts, *(CALL_EVENTS if call else text_events(content))])
+
+
+def sent_reasoning(body):
+    """reasoning_content of each assistant message in a request, None where it is absent."""
+    assert not any("reasoning" in m for m in body["messages"])
+    return [m.get("reasoning_content") for m in body["messages"] if m["role"] == "assistant"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_exec_sends_reasoning_back_through_tool_loop(mock_http, stream):
+    reply_with(
+        mock_http,
+        thinking_reply(stream, "one", call=True),
+        thinking_reply(stream, "two", call=True),
+        thinking_reply(stream, "three", "done"),
+    )
+    chunks = []
+    result, context = run_exec(deepseek(stream=stream), tools=[echo], on_chunk=chunks.append)
+    assert result == "done"
+    assert chunks == (["done"] if stream else [])
+    assert [sent_reasoning(b) for b in mock_http.bodies()] == [[], ["one"], ["one", "two"]]
+    # The conversation keeps the tagged form, so another provider can take it over
+    assert "reasoning_content" not in context["messages"][1]
+    assert context["messages"][1]["reasoning"]["data"] == "one"
+    if not stream:
+        assert context["openai_response"]["choices"][0]["message"]["reasoning_content"] == "three"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_call_once_reasoning_goes_back_only_to_its_source(mock_http, stream):
+    reply_with(mock_http, thinking_reply(stream, "one", call=True), thinking_reply(stream, "two", "ok"))
+    llm = deepseek(stream=stream)
+    messages = list(HI)
+    for _ in range(2):
+        turn = asyncio.run(llm.call_once(messages, tools=[echo]))
+        messages.append({"role": "assistant", "content": turn.content, "reasoning": turn.reasoning})
+    messages = json.loads(json.dumps(messages))  # survives being stored
+    before = json.dumps(messages)
+
+    mock_http.handler = lambda _req: chat_response()
+    for other in (deepseek(), deepseek(model="deepseek-v4-pro"), deepseek(base_url="https://other.example")):
+        asyncio.run(other.call_once(messages))
+    same, other_model, other_url = (sent_reasoning(b) for b in mock_http.bodies()[2:] if not b["stream"])
+    assert same == ["one", "two"]
+    assert other_model == other_url == [None, None]
+    assert json.dumps(messages) == before
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_reasoning(mock_http, stream):
+    mock_http.handler = lambda _req: sse(text_events("x")) if stream else raw_response({"content": "x"})
+    assert asyncio.run(deepseek(stream=stream).call_once(HI)).reasoning is None
+
+
+def test_stream_dropped_while_reasoning_is_retried(mock_http):
+    thought = {"choices": [{"delta": {"reasoning_content": "lost"}}]}
+    reply_with(mock_http, sse([thought], error=httpx.ReadError("dropped")), thinking_reply(True, "kept", "ok"))
+    chunks = []
+    turn = asyncio.run(deepseek(stream=True).call_once(HI, on_chunk=chunks.append))
+    assert turn.reasoning["data"] == "kept"
+    assert chunks == ["ok"]

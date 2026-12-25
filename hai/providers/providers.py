@@ -106,12 +106,18 @@ class ToolLoopLimitError(RuntimeError):
 
 
 class TurnResult(BaseModel):
-    """Single-turn LLM response. Tool calls are in OpenAI format (not executed)."""
+    """Single-turn LLM response. Tool calls are in OpenAI format (not executed).
+
+    To let the model continue from its own reasoning, put ``reasoning`` unchanged on the
+    assistant message under the same key. It is only sent back to the endpoint and model
+    it came from.
+    """
 
     content: str
     tool_calls: List[Dict[str, Any]]
     finish_reason: str
     usage: Dict[str, int]
+    reasoning: Optional[Dict[str, Any]] = None
 
 
 class ProviderInfo:
@@ -200,17 +206,15 @@ class ProviderText(BaseNode):
         if not messages:
             raise ValueError("'messages' is required in context")
 
-        payload = self._build_payload(messages, tools)
-        messages = list(payload["messages"])
+        messages = list(messages)
         headers = self._headers()
         on_chunk = context.get("on_chunk")
         tool_rounds = 0
 
         async with AsyncClient(timeout=self.timeout) as client:
             while True:
-                message, finish_reason, _, data = await self._one_turn(
-                    client, headers, {**payload, "messages": messages}, on_chunk
-                )
+                payload = self._build_payload(messages, tools)
+                message, finish_reason, _, data = await self._one_turn(client, headers, payload, on_chunk)
                 # Non-stream asks again even when the model named no tool; stream takes that as the final answer
                 has_calls = message.get("tool_calls") or not payload["stream"]
                 if not (finish_reason == "tool_calls" and tools and has_calls):
@@ -249,9 +253,11 @@ class ProviderText(BaseNode):
     def _build_payload(self, messages: List[Dict[str, Any]], tools: Optional[List[Tool]]) -> Dict[str, Any]:
         """Request body shared by :meth:`exec` and :meth:`call_once`.
 
-        ``temperature`` is omitted when None so the provider default applies.
+        ``temperature`` is omitted when None so the provider default applies. ``reasoning``
+        on a message becomes ``reasoning_content`` for the endpoint and model that produced
+        it, and is dropped for any other.
         """
-        payload: Dict[str, Any] = {"model": self.model, "messages": messages}
+        payload: Dict[str, Any] = {"model": self.model}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         if self.max_tokens:
@@ -262,6 +268,14 @@ class ProviderText(BaseNode):
             payload["tools"] = [t.to_dict() for t in tools]
             payload["tool_choice"] = "auto"
         payload.update(self._extra_payload())
+        payload["messages"] = []
+        for message in messages:
+            reasoning = message.get("reasoning")
+            if isinstance(reasoning, dict):  # a plain string is the API's own field, not ours
+                message = {k: v for k, v in message.items() if k != "reasoning"}
+                if reasoning["source"] == [self.base_url, payload["model"]]:
+                    message["reasoning_content"] = reasoning["data"]
+            payload["messages"].append(message)
         payload["stream"] = self.stream
         if self.stream:
             payload["stream_options"] = {"include_usage": True}
@@ -276,12 +290,21 @@ class ProviderText(BaseNode):
     ) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int], Any]:
         """Send one request and return (message, finish_reason, usage, raw response).
 
-        *message* is an OpenAI-format assistant message. Streaming has no raw response.
+        *message* is an OpenAI-format assistant message, with ``reasoning_content`` replaced
+        by ``reasoning`` tagged with its source. Streaming has no raw response.
         """
         if payload["stream"]:
-            return (*await self._stream_with_retry(client, headers, payload, on_chunk), None)
-        data = await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
-        return (*self._parse_response(data), data)
+            data = None
+            message, finish_reason, usage = await self._stream_with_retry(client, headers, payload, on_chunk)
+        else:
+            data = await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
+            message, finish_reason, usage = self._parse_response(data)
+
+        if message.get("reasoning_content") is not None:
+            message = dict(message)  # the raw response stays as received
+            reasoning = message.pop("reasoning_content")
+            message["reasoning"] = {"source": [self.base_url, payload["model"]], "data": reasoning}
+        return message, finish_reason, usage, data
 
     def _parse_response(self, data: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int]]:
         """Read (message, finish_reason, usage) from a non-stream response."""
@@ -357,6 +380,7 @@ class ProviderText(BaseNode):
     ) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int]]:
         """Read (message, finish_reason, usage) from the SSE *lines*, passing each text chunk to *emit*."""
         content = ""
+        reasoning = None
         tool_calls: Dict[int, Dict[str, Any]] = {}
         finish_reason = None
         usage = None
@@ -384,6 +408,9 @@ class ProviderText(BaseNode):
             delta = choice.get("delta", {})
             finish_reason = choice.get("finish_reason") or finish_reason
 
+            if delta.get("reasoning_content") is not None:
+                reasoning = (reasoning or "") + delta["reasoning_content"]
+
             if delta.get("content"):
                 content += delta["content"]
                 await emit(delta["content"])
@@ -405,6 +432,8 @@ class ProviderText(BaseNode):
             "content": content or None,
             "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
         }
+        if reasoning is not None:
+            message["reasoning_content"] = reasoning
         return message, finish_reason, self._parse_usage(usage)
 
     async def call_once(
@@ -435,6 +464,7 @@ class ProviderText(BaseNode):
             tool_calls=message.get("tool_calls") or [],
             finish_reason=finish_reason or "",
             usage=usage,
+            reasoning=message.get("reasoning"),
         )
 
 
