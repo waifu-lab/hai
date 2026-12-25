@@ -182,7 +182,15 @@ CALL_EVENTS = [
     {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"yo"}'}}]}}]},
     {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
 ]
-USAGE = {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+USAGE = {
+    "prompt_tokens": 3,
+    "completion_tokens": 4,
+    "total_tokens": 7,
+    "prompt_tokens_details": {"cached_tokens": 2},
+    "completion_tokens_details": {"reasoning_tokens": 1},
+}
+PARSED_USAGE = {"input": 3, "output": 4, "total": 7, "cached": 2, "reasoning": 1}
+NO_USAGE = dict.fromkeys(PARSED_USAGE, 0)
 
 
 @tool
@@ -300,12 +308,34 @@ def test_exec_null_content(mock_http):
         run_exec(llm)
 
 
-def test_exec_ignores_null_usage_but_call_once_does_not(mock_http):
-    mock_http.handler = lambda _req: raw_response({"content": "ok"}, usage=None)
-    llm = OpenAIText(api_key="k")
+@pytest.mark.parametrize("stream", [False, True])
+def test_null_usage_counts_as_not_provided(mock_http, stream):
+    def reply(usage):
+        if stream:
+            return sse([{"choices": [], "usage": usage}, *text_events("ok")])
+        return raw_response({"content": "ok"}, usage=usage)
+
+    llm = OpenAIText(api_key="k", stream=stream)
+    mock_http.handler = lambda _req: reply(None)
     assert run_exec(llm)[0] == "ok"
-    with pytest.raises(AttributeError):
-        asyncio.run(llm.call_once(HI))
+    assert asyncio.run(llm.call_once(HI)).usage == NO_USAGE
+
+    mock_http.handler = lambda _req: reply({**USAGE, "prompt_tokens_details": None, "completion_tokens_details": None})
+    assert asyncio.run(llm.call_once(HI)).usage == {**PARSED_USAGE, "cached": 0, "reasoning": 0}
+
+
+def test_stream_usage_on_events_with_choices(mock_http):
+    """The last usage wins, and a null after it does not reset it."""
+    first, last = text_events("ok")
+    events = [
+        {**first, "usage": {**USAGE, "completion_tokens": 1}},
+        {**last, "usage": USAGE},
+        {"choices": [], "usage": None},
+    ]
+    mock_http.handler = lambda _req: sse(events)
+    turn = asyncio.run(OpenAIText(api_key="k", stream=True).call_once(HI))
+    assert turn.usage == PARSED_USAGE
+    assert (turn.content, turn.finish_reason) == ("ok", "stop")
 
 
 def test_exec_json_response_format(mock_http):
@@ -347,7 +377,7 @@ def test_call_once_returns_tool_calls_and_usage(mock_http, stream):
         "content": "",
         "tool_calls": [CALL],
         "finish_reason": "tool_calls",
-        "usage": {"input": 3, "output": 4, "total": 7},
+        "usage": PARSED_USAGE,
     }
     assert mock_http.bodies()[0]["messages"] == [{"role": "system", "content": "sys"}, *HI]
 
@@ -361,7 +391,7 @@ def test_call_once_defaults(mock_http, stream):
         "content": "x",
         "tool_calls": [],
         "finish_reason": "",
-        "usage": {"input": 0, "output": 0, "total": 0},
+        "usage": NO_USAGE,
     }
 
 

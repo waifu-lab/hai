@@ -273,31 +273,32 @@ class ProviderText(BaseNode):
         headers: Dict[str, str],
         payload: Dict[str, Any],
         on_chunk: Optional[Any],
-    ) -> Tuple[Dict[str, Any], Optional[str], Optional[Dict[str, int]], Any]:
+    ) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int], Any]:
         """Send one request and return (message, finish_reason, usage, raw response).
 
-        *message* is an OpenAI-format assistant message. Streaming has no raw response;
-        non-stream leaves usage None, for the caller to read from the raw response.
+        *message* is an OpenAI-format assistant message. Streaming has no raw response.
         """
         if payload["stream"]:
             return (*await self._stream_with_retry(client, headers, payload, on_chunk), None)
         data = await _post_json_with_retry(client, self.base_url, headers, payload, self.max_retries)
-        return (*self._parse_response(data), None, data)
+        return (*self._parse_response(data), data)
 
-    def _parse_response(self, data: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
-        """Read (message, finish_reason) from a non-stream response."""
+    def _parse_response(self, data: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str], Dict[str, int]]:
+        """Read (message, finish_reason, usage) from a non-stream response."""
         if not data.get("choices"):
             raise ValueError(f"API returned no choices: {data}")
         choice = data["choices"][0]
-        return choice["message"], choice.get("finish_reason")
+        return choice["message"], choice.get("finish_reason"), self._parse_usage(data.get("usage"))
 
-    def _parse_usage(self, data: Dict[str, Any]) -> Dict[str, int]:
-        """Read token usage from a response or a stream event; zeros if not provided by the API."""
-        raw = data.get("usage", {})
+    def _parse_usage(self, raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
+        """Token counts from the API's ``usage`` object; 0 for whatever it does not provide."""
+        raw = raw or {}
         return {
-            "input": raw.get("prompt_tokens", 0),
-            "output": raw.get("completion_tokens", 0),
-            "total": raw.get("total_tokens", 0),
+            "input": raw.get("prompt_tokens") or 0,
+            "output": raw.get("completion_tokens") or 0,
+            "total": raw.get("total_tokens") or 0,
+            "cached": (raw.get("prompt_tokens_details") or {}).get("cached_tokens") or 0,
+            "reasoning": (raw.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0,
         }
 
     async def _stream_with_retry(
@@ -358,7 +359,7 @@ class ProviderText(BaseNode):
         content = ""
         tool_calls: Dict[int, Dict[str, Any]] = {}
         finish_reason = None
-        usage = self._parse_usage({})
+        usage = None
         done_received = False
 
         async for line in lines:
@@ -375,9 +376,8 @@ class ProviderText(BaseNode):
             except json.JSONDecodeError:
                 continue
 
+            usage = data.get("usage") or usage
             if not data.get("choices"):
-                if "usage" in data:
-                    usage = self._parse_usage(data)
                 continue
 
             choice = data["choices"][0]
@@ -405,7 +405,7 @@ class ProviderText(BaseNode):
             "content": content or None,
             "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
         }
-        return message, finish_reason, usage
+        return message, finish_reason, self._parse_usage(usage)
 
     async def call_once(
         self,
@@ -428,13 +428,13 @@ class ProviderText(BaseNode):
 
         payload = self._build_payload(full_messages, tools)
         async with AsyncClient(timeout=self.timeout) as client:
-            message, finish_reason, usage, data = await self._one_turn(client, self._headers(), payload, on_chunk)
+            message, finish_reason, usage, _ = await self._one_turn(client, self._headers(), payload, on_chunk)
 
         return TurnResult(
             content=message.get("content") or "",
             tool_calls=message.get("tool_calls") or [],
             finish_reason=finish_reason or "",
-            usage=usage or self._parse_usage(data),
+            usage=usage,
         )
 
 
